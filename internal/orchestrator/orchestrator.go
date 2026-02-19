@@ -7,7 +7,6 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/bmatcuk/doublestar/v4"
 	"github.com/nicholasstrayer/watcher-on-the-wall/internal/backend"
 	"github.com/nicholasstrayer/watcher-on-the-wall/internal/config"
 	"github.com/nicholasstrayer/watcher-on-the-wall/internal/git"
@@ -66,10 +65,6 @@ func New(cfg *config.Config, repo *git.Repo, be backend.Backend, handler ResultH
 // HandleEvent processes a new commit event: matches agents and dispatches them.
 func (o *Orchestrator) HandleEvent(ctx context.Context, event watcher.CommitEvent) {
 	for _, agent := range o.cfg.Agents {
-		if !matchesWatch(agent.Watch, event.Files) {
-			continue
-		}
-
 		throttle := o.throttles[agent.Name]
 		if throttle != nil {
 			throttle.Handle(ctx, event)
@@ -203,22 +198,6 @@ func (o *Orchestrator) autoCommit(agent config.Agent, result *backend.Result) {
 	if _, err := o.repo.CommitChanges(message); err != nil {
 		log.Printf("orchestrator: agent %q: failed to commit: %v", agent.Name, err)
 	}
-}
-
-// matchesWatch returns true if any of the changed files match the agent's watch patterns.
-func matchesWatch(watchPatterns []string, changedFiles []string) bool {
-	for _, file := range changedFiles {
-		for _, pattern := range watchPatterns {
-			matched, err := doublestar.Match(pattern, file)
-			if err != nil {
-				continue
-			}
-			if matched {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 // accumulateDiff merges diffs from multiple commit events.

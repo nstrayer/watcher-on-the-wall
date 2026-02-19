@@ -35,7 +35,6 @@ If docs are stale, update them to match the new code.`,
 Identify any docs that don't accurately reflect actual behavior
 and update them.`,
 		Backend:   "claude-code",
-		Watch:     []string{"src/**", "lib/**", "pkg/**", "internal/**"},
 		CanEdit:   []string{"docs/**", "*.md"},
 		CanCommit: config.CommitPolicyPrompt,
 	},
@@ -44,7 +43,6 @@ and update them.`,
 		Prompt: `If this commit adds a feature or fixes a bug,
 add an entry to CHANGELOG.md under the Unreleased section.`,
 		Backend:   "claude-code",
-		Watch:     []string{"src/**", "lib/**", "pkg/**", "internal/**"},
 		CanEdit:   []string{"CHANGELOG.md"},
 		CanCommit: config.CommitPolicyTrue,
 	},
@@ -54,7 +52,6 @@ add an entry to CHANGELOG.md under the Unreleased section.`,
 SQL injection, XSS, hardcoded secrets, etc.
 Report findings but do not modify any files.`,
 		Backend:   "claude-code",
-		Watch:     []string{"**"},
 		CanEdit:   []string{},
 		CanCommit: config.CommitPolicyFalse,
 	},
@@ -167,10 +164,6 @@ func promptCustomAgent(reader *bufio.Reader) (config.Agent, error) {
 	prompt, _ := reader.ReadString('\n')
 	prompt = strings.TrimSpace(prompt)
 
-	fmt.Print("Watch patterns (comma-separated globs, e.g. src/**,lib/**): ")
-	watchInput, _ := reader.ReadString('\n')
-	watch := splitAndTrim(watchInput)
-
 	fmt.Print("Can edit patterns (comma-separated globs, empty for read-only): ")
 	editInput, _ := reader.ReadString('\n')
 	canEdit := splitAndTrim(editInput)
@@ -191,7 +184,6 @@ func promptCustomAgent(reader *bufio.Reader) (config.Agent, error) {
 		Name:      name,
 		Prompt:    prompt,
 		Backend:   "claude-code",
-		Watch:     watch,
 		CanEdit:   canEdit,
 		CanCommit: commitPolicy,
 	}, nil

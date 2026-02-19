@@ -70,7 +70,6 @@ type Agent struct {
 	Prompt     string       `yaml:"prompt"`
 	ScanPrompt string       `yaml:"scan_prompt"`
 	Backend    string       `yaml:"backend"`
-	Watch      []string     `yaml:"watch"`
 	CanEdit    []string     `yaml:"can_edit"`
 	CanCommit  CommitPolicy `yaml:"can_commit"`
 	Throttle   Throttle     `yaml:"throttle"`
@@ -127,10 +126,6 @@ func (c *Config) Validate() error {
 		if a.Backend == "" {
 			return fmt.Errorf("agent %q: backend is required", a.Name)
 		}
-		if len(a.Watch) == 0 {
-			return fmt.Errorf("agent %q: at least one watch pattern is required", a.Name)
-		}
-
 		switch a.CanCommit {
 		case CommitPolicyFalse, CommitPolicyPrompt, CommitPolicyTrue:
 			// valid
