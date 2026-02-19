@@ -3,6 +3,7 @@ module github.com/nicholasstrayer/watcher-on-the-wall
 go 1.24.3
 
 require (
+	github.com/bmatcuk/doublestar/v4 v4.10.0
 	github.com/spf13/cobra v1.10.2
 	gopkg.in/yaml.v3 v3.0.1
 )
