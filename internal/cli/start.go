@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -15,6 +17,7 @@ import (
 	"github.com/nicholasstrayer/watcher-on-the-wall/internal/git"
 	"github.com/nicholasstrayer/watcher-on-the-wall/internal/ipc"
 	"github.com/nicholasstrayer/watcher-on-the-wall/internal/orchestrator"
+	"github.com/nicholasstrayer/watcher-on-the-wall/internal/permissions"
 	"github.com/nicholasstrayer/watcher-on-the-wall/internal/state"
 	"github.com/nicholasstrayer/watcher-on-the-wall/internal/watcher"
 	"github.com/spf13/cobra"
@@ -219,14 +222,39 @@ func handleIPCMessage(msg ipc.Message, server *ipc.Server, d *daemon.Daemon, cfg
 				log.Printf("approve: unknown proposal %s", p.ID)
 				return
 			}
-			// Apply file changes and commit.
+			if len(proposal.Result.FileChanges) == 0 {
+				log.Printf("approve: proposal %s has no file changes to apply", p.ID)
+				return
+			}
+			// Validate and apply file changes.
 			var files []string
-			for path, content := range proposal.Result.FileChanges {
-				if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-					log.Printf("approve: writing %s: %v", path, err)
+			for relPath, content := range proposal.Result.FileChanges {
+				safePath, err := safeRepoPath(repo.Path, relPath)
+				if err != nil {
+					log.Printf("approve: invalid path %q: %v", relPath, err)
 					return
 				}
-				files = append(files, path)
+				// Re-check can_edit permissions on the resolved path.
+				if !permissions.IsAllowed(safePath, proposal.Agent.CanEdit) {
+					log.Printf("approve: agent %s not allowed to edit %q", proposal.Agent.Name, safePath)
+					return
+				}
+				absPath := filepath.Join(repo.Path, safePath)
+				// Create parent directories if needed.
+				if err := os.MkdirAll(filepath.Dir(absPath), 0o755); err != nil {
+					log.Printf("approve: creating dirs for %s: %v", safePath, err)
+					return
+				}
+				// Preserve existing file mode when overwriting.
+				mode := os.FileMode(0o644)
+				if info, err := os.Stat(absPath); err == nil {
+					mode = info.Mode()
+				}
+				if err := os.WriteFile(absPath, []byte(content), mode); err != nil {
+					log.Printf("approve: writing %s: %v", safePath, err)
+					return
+				}
+				files = append(files, safePath)
 			}
 			if err := repo.Add(files...); err != nil {
 				log.Printf("approve: staging files: %v", err)
@@ -246,4 +274,23 @@ func handleIPCMessage(msg ipc.Message, server *ipc.Server, d *daemon.Daemon, cfg
 			log.Printf("rejected proposal %s", p.ID)
 		}
 	}
+}
+
+// safeRepoPath cleans a file path from agent output and validates it stays
+// within the repository root. Returns the cleaned relative path.
+func safeRepoPath(repoRoot, path string) (string, error) {
+	cleaned := filepath.Clean(path)
+	if filepath.IsAbs(cleaned) {
+		// Try to make it relative to repo root.
+		rel, err := filepath.Rel(repoRoot, cleaned)
+		if err != nil {
+			return "", fmt.Errorf("absolute path %q is not within repo", path)
+		}
+		cleaned = rel
+	}
+	// Reject paths that escape the repo via "..".
+	if strings.HasPrefix(cleaned, ".."+string(filepath.Separator)) || cleaned == ".." {
+		return "", fmt.Errorf("path %q escapes repository root", path)
+	}
+	return cleaned, nil
 }
