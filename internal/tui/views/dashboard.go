@@ -41,7 +41,7 @@ func (d *DashboardView) HandleMessage(msg ipc.Message) {
 	case ipc.MsgAgentStarted:
 		if p, ok := msg.Payload.(ipc.AgentStartedPayload); ok {
 			d.setAgentStatus(p.AgentName, "running", "")
-			d.addActivity(fmt.Sprintf("[started] %s on %s", p.AgentName, p.CommitSHA[:8]))
+			d.addActivity(fmt.Sprintf("[started] %s on %s", p.AgentName, shortSHA(p.CommitSHA)))
 		}
 	case ipc.MsgAgentCompleted:
 		if p, ok := msg.Payload.(ipc.AgentCompletedPayload); ok {
@@ -153,6 +153,13 @@ func statusIcon(status string) string {
 	default:
 		return "-"
 	}
+}
+
+func shortSHA(sha string) string {
+	if len(sha) > 8 {
+		return sha[:8]
+	}
+	return sha
 }
 
 func truncate(s string, max int) string {

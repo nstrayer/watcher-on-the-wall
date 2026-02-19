@@ -62,6 +62,7 @@ func runScan(cmd *cobra.Command, args []string) error {
 
 	ctx := context.Background()
 
+	var failures int
 	for _, agent := range agents {
 		fmt.Printf("Running agent: %s\n", agent.Name)
 		fmt.Println(strings.Repeat("-", 40))
@@ -77,11 +78,13 @@ func runScan(cmd *cobra.Command, args []string) error {
 		result, err := be.Run(ctx, req)
 		if err != nil {
 			fmt.Printf("Error running %s: %v\n\n", agent.Name, err)
+			failures++
 			continue
 		}
 
 		if result.Error != nil {
 			fmt.Printf("Agent error: %v\n\n", result.Error)
+			failures++
 			continue
 		}
 
@@ -89,5 +92,8 @@ func runScan(cmd *cobra.Command, args []string) error {
 		fmt.Println()
 	}
 
+	if failures > 0 {
+		return fmt.Errorf("%d of %d agents failed", failures, len(agents))
+	}
 	return nil
 }

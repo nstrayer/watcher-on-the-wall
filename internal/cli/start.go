@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"sync"
+	"time"
 
 	"github.com/nicholasstrayer/watcher-on-the-wall/internal/backend"
 	"github.com/nicholasstrayer/watcher-on-the-wall/internal/backend/claudecode"
@@ -80,7 +82,8 @@ func runStart(cmd *cobra.Command, args []string) error {
 	be := claudecode.New()
 
 	// Set up orchestrator.
-	handler := &ipcResultHandler{server: ipcServer}
+	proposals := newProposalStore()
+	handler := &ipcResultHandler{server: ipcServer, store: proposals}
 	orch := orchestrator.New(cfg, repo, be, handler)
 
 	// Start watching.
@@ -103,7 +106,7 @@ func runStart(cmd *cobra.Command, args []string) error {
 	// Handle incoming IPC messages.
 	go func() {
 		for msg := range ipcServer.Incoming() {
-			handleIPCMessage(msg, ipcServer, d, cfg)
+			handleIPCMessage(msg, ipcServer, d, cfg, repo, proposals)
 		}
 	}()
 
@@ -121,9 +124,49 @@ func runStart(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
+// pendingProposal stores a proposal awaiting user review.
+type pendingProposal struct {
+	Agent  config.Agent
+	Result *backend.Result
+}
+
+// proposalStore manages pending proposals that need user approval.
+type proposalStore struct {
+	mu        sync.Mutex
+	proposals map[string]pendingProposal
+	counter   int
+}
+
+func newProposalStore() *proposalStore {
+	return &proposalStore{proposals: make(map[string]pendingProposal)}
+}
+
+func (s *proposalStore) Add(agent config.Agent, result *backend.Result) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.counter++
+	id := fmt.Sprintf("proposal-%d", s.counter)
+	s.proposals[id] = pendingProposal{Agent: agent, Result: result}
+	return id
+}
+
+func (s *proposalStore) Get(id string) (pendingProposal, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, ok := s.proposals[id]
+	return p, ok
+}
+
+func (s *proposalStore) Remove(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.proposals, id)
+}
+
 // ipcResultHandler sends agent results over IPC.
 type ipcResultHandler struct {
 	server *ipc.Server
+	store  *proposalStore
 }
 
 func (h *ipcResultHandler) HandleReport(agent config.Agent, result *backend.Result) {
@@ -137,16 +180,27 @@ func (h *ipcResultHandler) HandleReport(agent config.Agent, result *backend.Resu
 }
 
 func (h *ipcResultHandler) HandleProposal(agent config.Agent, result *backend.Result) {
+	id := h.store.Add(agent, result)
+
+	// Build a summary diff from file changes.
+	var diff string
+	for path := range result.FileChanges {
+		diff += fmt.Sprintf("modified: %s\n", path)
+	}
+
 	h.server.Broadcast(ipc.Message{
 		Type: ipc.MsgProposalReady,
 		Payload: ipc.ProposalReadyPayload{
+			ID:        id,
 			AgentName: agent.Name,
 			Reasoning: result.Reasoning,
+			Diff:      diff,
+			CreatedAt: time.Now(),
 		},
 	})
 }
 
-func handleIPCMessage(msg ipc.Message, server *ipc.Server, d *daemon.Daemon, cfg *config.Config) {
+func handleIPCMessage(msg ipc.Message, server *ipc.Server, d *daemon.Daemon, cfg *config.Config, repo *git.Repo, store *proposalStore) {
 	switch msg.Type {
 	case ipc.MsgStatusRequest:
 		running, pid := d.IsRunning()
@@ -158,5 +212,38 @@ func handleIPCMessage(msg ipc.Message, server *ipc.Server, d *daemon.Daemon, cfg
 				AgentCount: len(cfg.Agents),
 			},
 		})
+	case ipc.MsgApproveProposal:
+		if p, ok := msg.Payload.(ipc.ProposalActionPayload); ok {
+			proposal, found := store.Get(p.ID)
+			if !found {
+				log.Printf("approve: unknown proposal %s", p.ID)
+				return
+			}
+			// Apply file changes and commit.
+			var files []string
+			for path, content := range proposal.Result.FileChanges {
+				if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+					log.Printf("approve: writing %s: %v", path, err)
+					return
+				}
+				files = append(files, path)
+			}
+			if err := repo.Add(files...); err != nil {
+				log.Printf("approve: staging files: %v", err)
+				return
+			}
+			commitMsg := fmt.Sprintf("[watcher][%s] %s", proposal.Agent.Name, proposal.Result.Reasoning)
+			if _, err := repo.CommitChanges(commitMsg); err != nil {
+				log.Printf("approve: commit failed: %v", err)
+				return
+			}
+			store.Remove(p.ID)
+			log.Printf("approved and committed proposal %s from %s", p.ID, proposal.Agent.Name)
+		}
+	case ipc.MsgRejectProposal:
+		if p, ok := msg.Payload.(ipc.ProposalActionPayload); ok {
+			store.Remove(p.ID)
+			log.Printf("rejected proposal %s", p.ID)
+		}
 	}
 }

@@ -34,11 +34,14 @@ func NewLogsView() LogsView {
 func (l *LogsView) SetSize(w, h int) {
 	l.width = w
 	l.height = h
-	if l.ready {
+	if !l.ready && w > 0 && h > 4 {
+		l.viewport = viewport.New(w, h-4)
+		l.ready = true
+	} else if l.ready {
 		l.viewport.Width = w
 		l.viewport.Height = h - 4
-		l.updateContent()
 	}
+	l.updateContent()
 }
 
 // AddEntry adds a log entry.

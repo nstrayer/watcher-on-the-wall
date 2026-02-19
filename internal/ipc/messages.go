@@ -1,6 +1,10 @@
 package ipc
 
-import "time"
+import (
+	"encoding/json"
+	"fmt"
+	"time"
+)
 
 // MessageType identifies the kind of IPC message.
 type MessageType string
@@ -23,6 +27,71 @@ const (
 type Message struct {
 	Type    MessageType `json:"type"`
 	Payload any         `json:"payload"`
+}
+
+// UnmarshalJSON decodes a Message, using the Type field to unmarshal Payload
+// into the correct concrete struct type instead of map[string]any.
+func (m *Message) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		Type    MessageType     `json:"type"`
+		Payload json.RawMessage `json:"payload"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	m.Type = raw.Type
+
+	if len(raw.Payload) == 0 {
+		return nil
+	}
+
+	var payload any
+	switch raw.Type {
+	case MsgAgentStarted:
+		var p AgentStartedPayload
+		if err := json.Unmarshal(raw.Payload, &p); err != nil {
+			return fmt.Errorf("decoding %s payload: %w", raw.Type, err)
+		}
+		payload = p
+	case MsgAgentCompleted:
+		var p AgentCompletedPayload
+		if err := json.Unmarshal(raw.Payload, &p); err != nil {
+			return fmt.Errorf("decoding %s payload: %w", raw.Type, err)
+		}
+		payload = p
+	case MsgProposalReady:
+		var p ProposalReadyPayload
+		if err := json.Unmarshal(raw.Payload, &p); err != nil {
+			return fmt.Errorf("decoding %s payload: %w", raw.Type, err)
+		}
+		payload = p
+	case MsgReportReady:
+		var p ReportReadyPayload
+		if err := json.Unmarshal(raw.Payload, &p); err != nil {
+			return fmt.Errorf("decoding %s payload: %w", raw.Type, err)
+		}
+		payload = p
+	case MsgApproveProposal, MsgRejectProposal:
+		var p ProposalActionPayload
+		if err := json.Unmarshal(raw.Payload, &p); err != nil {
+			return fmt.Errorf("decoding %s payload: %w", raw.Type, err)
+		}
+		payload = p
+	case MsgStatusResponse:
+		var p StatusResponsePayload
+		if err := json.Unmarshal(raw.Payload, &p); err != nil {
+			return fmt.Errorf("decoding %s payload: %w", raw.Type, err)
+		}
+		payload = p
+	default:
+		// Unknown type -- keep raw JSON as-is for forward compat.
+		var generic any
+		_ = json.Unmarshal(raw.Payload, &generic)
+		payload = generic
+	}
+
+	m.Payload = payload
+	return nil
 }
 
 // AgentStartedPayload is sent when an agent begins running.

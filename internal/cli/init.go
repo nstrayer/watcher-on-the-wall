@@ -131,6 +131,9 @@ func runInit(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 
+	// Deduplicate agents by name (e.g. choosing "4,1" would duplicate docs-sync).
+	agents = deduplicateAgents(agents)
+
 	// Apply default throttle.
 	for i := range agents {
 		if agents[i].Throttle.Strategy == "" {
@@ -139,6 +142,11 @@ func runInit(cmd *cobra.Command, args []string) error {
 	}
 
 	cfg := config.Config{Agents: agents}
+
+	// Validate before writing so the user gets immediate feedback.
+	if err := cfg.Validate(); err != nil {
+		return fmt.Errorf("invalid config: %w", err)
+	}
 
 	// Write config.
 	if err := writeConfig(cfgPath, &cfg); err != nil {
@@ -213,6 +221,19 @@ func confirmYes() bool {
 	input, _ := reader.ReadString('\n')
 	input = strings.TrimSpace(strings.ToLower(input))
 	return input == "y" || input == "yes"
+}
+
+func deduplicateAgents(agents []config.Agent) []config.Agent {
+	seen := make(map[string]bool)
+	var result []config.Agent
+	for _, a := range agents {
+		if seen[a.Name] {
+			continue
+		}
+		seen[a.Name] = true
+		result = append(result, a)
+	}
+	return result
 }
 
 func splitAndTrim(input string) []string {

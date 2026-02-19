@@ -46,17 +46,22 @@ func NewReviewView() ReviewView {
 func (r *ReviewView) SetSize(w, h int) {
 	r.width = w
 	r.height = h
-	if r.ready {
+	if !r.ready && w > 0 && h > 6 {
+		r.viewport = viewport.New(w, h-6)
+		r.ready = true
+	} else if r.ready {
 		r.viewport.Width = w
-		r.viewport.Height = h - 6 // leave room for header/footer
-		r.updateContent()
+		r.viewport.Height = h - 6
 	}
+	r.updateContent()
 }
 
 // AddProposal adds a proposal to the review queue.
 func (r *ReviewView) AddProposal(p ipc.ProposalReadyPayload) {
 	r.proposals = append(r.proposals, p)
-	if len(r.proposals) == 1 {
+	// Refresh when this is the first proposal or when the queue was previously
+	// exhausted and this new proposal is now the current item.
+	if len(r.proposals)-1 == r.current {
 		r.updateContent()
 	}
 }
@@ -121,6 +126,11 @@ func (r ReviewView) Update(msg tea.Msg) (ReviewView, tea.Cmd) {
 
 func (r *ReviewView) advance() {
 	r.current++
+	// Compact: discard fully-reviewed proposals to avoid unbounded growth.
+	if r.current > 10 {
+		r.proposals = r.proposals[r.current:]
+		r.current = 0
+	}
 	r.updateContent()
 }
 
