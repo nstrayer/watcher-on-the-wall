@@ -61,20 +61,26 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.KeyMsg:
 		switch msg.String() {
-		case "q", "ctrl+c":
+		case "ctrl+c":
 			return m, tea.Quit
-		case "tab":
-			m.tab = (m.tab + 1) % 3
-			return m, nil
-		case "1":
-			m.tab = TabDashboard
-			return m, nil
-		case "2":
-			m.tab = TabReview
-			return m, nil
-		case "3":
-			m.tab = TabLogs
-			return m, nil
+		}
+		if !m.isChildFiltering() {
+			switch msg.String() {
+			case "q":
+				return m, tea.Quit
+			case "tab":
+				m.tab = (m.tab + 1) % 3
+				return m, nil
+			case "1":
+				m.tab = TabDashboard
+				return m, nil
+			case "2":
+				m.tab = TabReview
+				return m, nil
+			case "3":
+				m.tab = TabLogs
+				return m, nil
+			}
 		}
 
 	case tea.WindowSizeMsg:
@@ -168,6 +174,20 @@ func renderTabBar(active Tab, width, pendingReviews int) string {
 	}
 
 	return lipgloss.JoinHorizontal(lipgloss.Top, tabs...)
+}
+
+// isChildFiltering returns true when the active tab's list is in filtering mode.
+// Used to suppress tab-switch and quit keys so they reach the filter input.
+func (m Model) isChildFiltering() bool {
+	switch m.tab {
+	case TabDashboard:
+		return m.dashboard.IsFiltering()
+	case TabReview:
+		return m.review.IsFiltering()
+	case TabLogs:
+		return m.logs.IsFiltering()
+	}
+	return false
 }
 
 // listenForIPC returns a command that waits for the next IPC message.

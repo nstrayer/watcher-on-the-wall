@@ -1,9 +1,9 @@
 package views
 
 import (
-	"fmt"
 	"strings"
 
+	"github.com/charmbracelet/bubbles/list"
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -26,49 +26,57 @@ type ReviewResult struct {
 	Action     ReviewAction
 }
 
-// ReviewView shows a proposal's reasoning and diff for approval.
+// proposalItem implements list.DefaultItem for the proposals list.
+type proposalItem struct {
+	proposal ipc.ProposalReadyPayload
+}
+
+func (i proposalItem) Title() string {
+	return i.proposal.AgentName + " (" + shortSHA(i.proposal.ID) + ")"
+}
+func (i proposalItem) Description() string { return truncate(i.proposal.Reasoning, 80) }
+func (i proposalItem) FilterValue() string { return i.proposal.AgentName }
+
+// ReviewView shows proposals in a navigable list with detail view.
 type ReviewView struct {
-	proposals []ipc.ProposalReadyPayload
-	current   int
-	viewport  viewport.Model
-	width     int
-	height    int
-	ready     bool
-	action    *ReviewResult
+	list     list.Model
+	detail   viewport.Model
+	viewing  bool
+	viewItem proposalItem
+	action   *ReviewResult
+	width    int
+	height   int
 }
 
 // NewReviewView creates a new review view.
 func NewReviewView() ReviewView {
-	return ReviewView{}
+	delegate := list.NewDefaultDelegate()
+	l := list.New(nil, delegate, 0, 0)
+	l.SetShowTitle(false)
+	l.DisableQuitKeybindings()
+	l.SetStatusBarItemName("proposal", "proposals")
+	l.SetShowHelp(false)
+
+	return ReviewView{list: l}
 }
 
 // SetSize updates the view dimensions.
 func (r *ReviewView) SetSize(w, h int) {
 	r.width = w
 	r.height = h
-	if !r.ready && w > 0 && h > 6 {
-		r.viewport = viewport.New(w, h-6)
-		r.ready = true
-	} else if r.ready {
-		r.viewport.Width = w
-		r.viewport.Height = h - 6
-	}
-	r.updateContent()
+	r.list.SetSize(w, h)
+	r.detail.Width = w
+	r.detail.Height = h - 1
 }
 
 // AddProposal adds a proposal to the review queue.
 func (r *ReviewView) AddProposal(p ipc.ProposalReadyPayload) {
-	r.proposals = append(r.proposals, p)
-	// Refresh when this is the first proposal or when the queue was previously
-	// exhausted and this new proposal is now the current item.
-	if len(r.proposals)-1 == r.current {
-		r.updateContent()
-	}
+	r.list.InsertItem(len(r.list.Items()), proposalItem{proposal: p})
 }
 
 // PendingCount returns the number of proposals awaiting review.
 func (r ReviewView) PendingCount() int {
-	return len(r.proposals) - r.current
+	return len(r.list.Items())
 }
 
 // ConsumeAction returns and clears any pending review action.
@@ -78,72 +86,72 @@ func (r *ReviewView) ConsumeAction() *ReviewResult {
 	return a
 }
 
+// IsFiltering returns true when the user is actively typing in the filter input.
+func (r ReviewView) IsFiltering() bool {
+	return r.list.FilterState() == list.Filtering
+}
+
 // Update handles bubbletea messages.
 func (r ReviewView) Update(msg tea.Msg) (ReviewView, tea.Cmd) {
-	switch msg := msg.(type) {
-	case tea.KeyMsg:
-		switch msg.String() {
-		case "a":
-			if r.current < len(r.proposals) {
-				r.action = &ReviewResult{
-					ProposalID: r.proposals[r.current].ID,
-					Action:     ReviewApprove,
+	// Dimensions are handled by SetSize from the parent.
+	if _, ok := msg.(tea.WindowSizeMsg); ok {
+		return r, nil
+	}
+
+	if r.viewing {
+		if msg, ok := msg.(tea.KeyMsg); ok {
+			switch msg.String() {
+			case "a", "r":
+				action := ReviewApprove
+				if msg.String() == "r" {
+					action = ReviewReject
 				}
-				r.advance()
-			}
-		case "r":
-			if r.current < len(r.proposals) {
 				r.action = &ReviewResult{
-					ProposalID: r.proposals[r.current].ID,
-					Action:     ReviewReject,
+					ProposalID: r.viewItem.proposal.ID,
+					Action:     action,
 				}
-				r.advance()
-			}
-		case "s":
-			if r.current < len(r.proposals) {
-				r.action = &ReviewResult{
-					ProposalID: r.proposals[r.current].ID,
-					Action:     ReviewSkip,
-				}
-				r.advance()
+				r.removeProposal(r.viewItem.proposal.ID)
+				r.viewing = false
+				return r, nil
+			case "s", "esc":
+				r.viewing = false
+				return r, nil
 			}
 		}
-	case tea.WindowSizeMsg:
-		if !r.ready {
-			r.viewport = viewport.New(msg.Width, msg.Height-6)
-			r.ready = true
-		} else {
-			r.viewport.Width = msg.Width
-			r.viewport.Height = msg.Height - 6
+		var cmd tea.Cmd
+		r.detail, cmd = r.detail.Update(msg)
+		return r, cmd
+	}
+
+	if msg, ok := msg.(tea.KeyMsg); ok {
+		if r.list.FilterState() != list.Filtering && msg.String() == "enter" {
+			if item := r.list.SelectedItem(); item != nil {
+				r.viewItem = item.(proposalItem)
+				r.viewing = true
+				r.updateDetail()
+				return r, nil
+			}
 		}
-		r.updateContent()
 	}
 
 	var cmd tea.Cmd
-	r.viewport, cmd = r.viewport.Update(msg)
+	r.list, cmd = r.list.Update(msg)
 	return r, cmd
 }
 
-func (r *ReviewView) advance() {
-	r.current++
-	// Compact: discard fully-reviewed proposals to avoid unbounded growth.
-	if r.current > 10 {
-		r.proposals = r.proposals[r.current:]
-		r.current = 0
+func (r *ReviewView) removeProposal(id string) {
+	var items []list.Item
+	for _, it := range r.list.Items() {
+		if p, ok := it.(proposalItem); ok && p.proposal.ID == id {
+			continue
+		}
+		items = append(items, it)
 	}
-	r.updateContent()
+	r.list.SetItems(items)
 }
 
-func (r *ReviewView) updateContent() {
-	if !r.ready {
-		return
-	}
-	if r.current >= len(r.proposals) {
-		r.viewport.SetContent("No proposals to review.")
-		return
-	}
-
-	p := r.proposals[r.current]
+func (r *ReviewView) updateDetail() {
+	p := r.viewItem.proposal
 	var sb strings.Builder
 
 	reasonStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("14"))
@@ -157,32 +165,16 @@ func (r *ReviewView) updateContent() {
 	sb.WriteString("\n")
 	sb.WriteString(p.Diff)
 
-	r.viewport.SetContent(sb.String())
+	r.detail.SetContent(sb.String())
+	r.detail.GotoTop()
 }
 
 // View renders the review view.
 func (r ReviewView) View() string {
-	titleStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("12"))
-	footerStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
-
-	var sb strings.Builder
-
-	if r.current < len(r.proposals) {
-		p := r.proposals[r.current]
-		sb.WriteString(titleStyle.Render(fmt.Sprintf("Review: %s (%d/%d)", p.AgentName, r.current+1, len(r.proposals))))
-	} else {
-		sb.WriteString(titleStyle.Render("Review"))
+	if r.viewing {
+		footer := lipgloss.NewStyle().Foreground(lipgloss.Color("8")).
+			Render("[a]pprove  [r]eject  [s]kip  [esc] back")
+		return r.detail.View() + "\n" + footer
 	}
-	sb.WriteString("\n\n")
-
-	if r.ready {
-		sb.WriteString(r.viewport.View())
-	} else {
-		sb.WriteString("No proposals to review.")
-	}
-
-	sb.WriteString("\n")
-	sb.WriteString(footerStyle.Render("[a]pprove  [r]eject  [s]kip  scroll: up/down"))
-
-	return sb.String()
+	return r.list.View()
 }

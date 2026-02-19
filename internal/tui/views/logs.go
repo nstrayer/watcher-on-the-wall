@@ -2,8 +2,8 @@ package views
 
 import (
 	"fmt"
-	"strings"
 
+	"github.com/charmbracelet/bubbles/list"
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -15,119 +15,107 @@ type LogEntry struct {
 	Text      string
 }
 
-// LogsView is a scrollable, filterable log viewer.
+// logItem implements list.DefaultItem for the logs list.
+type logItem struct {
+	agent string
+	text  string
+}
+
+func (i logItem) Title() string       { return i.agent }
+func (i logItem) Description() string { return truncate(i.text, 80) }
+func (i logItem) FilterValue() string { return i.agent }
+
+// LogsView is a navigable, filterable log viewer.
 type LogsView struct {
-	entries  []LogEntry
-	filter   string
-	viewport viewport.Model
+	list     list.Model
+	detail   viewport.Model
+	viewing  bool
+	viewItem logItem
 	width    int
 	height   int
-	ready    bool
 }
 
 // NewLogsView creates a new logs view.
 func NewLogsView() LogsView {
-	return LogsView{}
+	delegate := list.NewDefaultDelegate()
+	l := list.New(nil, delegate, 0, 0)
+	l.SetShowTitle(false)
+	l.DisableQuitKeybindings()
+	l.SetStatusBarItemName("entry", "entries")
+	l.SetShowHelp(false)
+
+	return LogsView{list: l}
 }
 
 // SetSize updates the view dimensions.
 func (l *LogsView) SetSize(w, h int) {
 	l.width = w
 	l.height = h
-	if !l.ready && w > 0 && h > 4 {
-		l.viewport = viewport.New(w, h-4)
-		l.ready = true
-	} else if l.ready {
-		l.viewport.Width = w
-		l.viewport.Height = h - 4
-	}
-	l.updateContent()
+	l.list.SetSize(w, h)
+	l.detail.Width = w
+	l.detail.Height = h - 1
 }
 
 // AddEntry adds a log entry.
 func (l *LogsView) AddEntry(agent, text string) {
-	l.entries = append(l.entries, LogEntry{AgentName: agent, Text: text})
-	if len(l.entries) > 1000 {
-		l.entries = l.entries[len(l.entries)-1000:]
+	l.list.InsertItem(len(l.list.Items()), logItem{agent: agent, text: text})
+
+	if len(l.list.Items()) > 1000 {
+		items := l.list.Items()
+		l.list.SetItems(items[len(items)-1000:])
 	}
-	l.updateContent()
 }
 
-// SetFilter filters log entries by agent name. Empty string shows all.
-func (l *LogsView) SetFilter(agent string) {
-	l.filter = agent
-	l.updateContent()
+// IsFiltering returns true when the user is actively typing in the filter input.
+func (l LogsView) IsFiltering() bool {
+	return l.list.FilterState() == list.Filtering
 }
 
 // Update handles bubbletea messages.
 func (l LogsView) Update(msg tea.Msg) (LogsView, tea.Cmd) {
-	switch msg := msg.(type) {
-	case tea.WindowSizeMsg:
-		if !l.ready {
-			l.viewport = viewport.New(msg.Width, msg.Height-4)
-			l.ready = true
-		} else {
-			l.viewport.Width = msg.Width
-			l.viewport.Height = msg.Height - 4
+	// Dimensions are handled by SetSize from the parent.
+	if _, ok := msg.(tea.WindowSizeMsg); ok {
+		return l, nil
+	}
+
+	if l.viewing {
+		if msg, ok := msg.(tea.KeyMsg); ok && msg.String() == "esc" {
+			l.viewing = false
+			return l, nil
 		}
-		l.updateContent()
-	case tea.KeyMsg:
-		switch msg.String() {
-		case "/":
-			// Toggle filter -- for now cycle through agent names.
-			l.filter = ""
-			l.updateContent()
+		var cmd tea.Cmd
+		l.detail, cmd = l.detail.Update(msg)
+		return l, cmd
+	}
+
+	if msg, ok := msg.(tea.KeyMsg); ok {
+		if l.list.FilterState() != list.Filtering && msg.String() == "enter" {
+			if item := l.list.SelectedItem(); item != nil {
+				l.viewItem = item.(logItem)
+				l.viewing = true
+				l.updateDetail()
+				return l, nil
+			}
 		}
 	}
 
 	var cmd tea.Cmd
-	l.viewport, cmd = l.viewport.Update(msg)
+	l.list, cmd = l.list.Update(msg)
 	return l, cmd
 }
 
-func (l *LogsView) updateContent() {
-	if !l.ready {
-		return
-	}
-
-	var sb strings.Builder
-	for _, e := range l.entries {
-		if l.filter != "" && e.AgentName != l.filter {
-			continue
-		}
-		sb.WriteString(fmt.Sprintf("[%s] %s\n", e.AgentName, e.Text))
-	}
-
-	content := sb.String()
-	if content == "" {
-		content = "No log entries."
-	}
-	l.viewport.SetContent(content)
-	l.viewport.GotoBottom()
+func (l *LogsView) updateDetail() {
+	content := fmt.Sprintf("[%s] %s", l.viewItem.agent, l.viewItem.text)
+	l.detail.SetContent(content)
+	l.detail.GotoTop()
 }
 
 // View renders the logs view.
 func (l LogsView) View() string {
-	titleStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("12"))
-	footerStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
-
-	var sb strings.Builder
-
-	title := "Logs"
-	if l.filter != "" {
-		title = fmt.Sprintf("Logs (filter: %s)", l.filter)
+	if l.viewing {
+		footer := lipgloss.NewStyle().Foreground(lipgloss.Color("8")).
+			Render("[esc] back  scroll: up/down")
+		return l.detail.View() + "\n" + footer
 	}
-	sb.WriteString(titleStyle.Render(title))
-	sb.WriteString("\n\n")
-
-	if l.ready {
-		sb.WriteString(l.viewport.View())
-	} else {
-		sb.WriteString("No log entries.")
-	}
-
-	sb.WriteString("\n")
-	sb.WriteString(footerStyle.Render("[/] filter  scroll: up/down"))
-
-	return sb.String()
+	return l.list.View()
 }
