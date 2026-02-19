@@ -51,7 +51,10 @@ func New(client *ipc.Client, agentNames []string) Model {
 
 // Init implements tea.Model.
 func (m Model) Init() tea.Cmd {
-	return listenForIPC(m.client)
+	return tea.Batch(
+		requestHistory(m.client),
+		listenForIPC(m.client),
+	)
 }
 
 // Update implements tea.Model.
@@ -101,8 +104,29 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 
-		// Add to logs.
-		m.logs.AddEntry(payloadAgentName(ipcMsg), fmt.Sprintf("[%s] %s", ipcMsg.Type, payloadSummary(ipcMsg)))
+		// Populate from history response.
+		if ipcMsg.Type == ipc.MsgHistoryResponse {
+			if h, ok := ipcMsg.Payload.(ipc.HistoryResponsePayload); ok {
+				for _, p := range h.Proposals {
+					m.review.AddProposal(ipc.ProposalReadyPayload{
+						ID:        p.ID,
+						AgentName: p.AgentName,
+						CommitSHA: p.CommitSHA,
+						Reasoning: p.Reasoning,
+						Diff:      p.Diff,
+						CreatedAt: p.CreatedAt,
+					})
+				}
+				for _, r := range h.Runs {
+					m.logs.AddEntry(r.AgentName, fmt.Sprintf("[%s] %s", r.Status, r.Reasoning))
+				}
+			}
+		}
+
+		// Add to logs (skip history responses to avoid duplication).
+		if ipcMsg.Type != ipc.MsgHistoryResponse {
+			m.logs.AddEntry(payloadAgentName(ipcMsg), fmt.Sprintf("[%s] %s", ipcMsg.Type, payloadSummary(ipcMsg)))
+		}
 
 		// Continue listening.
 		cmds = append(cmds, listenForIPC(m.client))
@@ -188,6 +212,14 @@ func (m Model) isChildFiltering() bool {
 		return m.logs.IsFiltering()
 	}
 	return false
+}
+
+// requestHistory sends a history request to the daemon on connect.
+func requestHistory(client *ipc.Client) tea.Cmd {
+	return func() tea.Msg {
+		client.Send(ipc.Message{Type: ipc.MsgHistoryRequest})
+		return nil
+	}
 }
 
 // listenForIPC returns a command that waits for the next IPC message.

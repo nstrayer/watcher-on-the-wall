@@ -18,7 +18,7 @@ import (
 	"github.com/nicholasstrayer/watcher-on-the-wall/internal/ipc"
 	"github.com/nicholasstrayer/watcher-on-the-wall/internal/orchestrator"
 	"github.com/nicholasstrayer/watcher-on-the-wall/internal/permissions"
-	"github.com/nicholasstrayer/watcher-on-the-wall/internal/state"
+	"github.com/nicholasstrayer/watcher-on-the-wall/internal/store"
 	"github.com/nicholasstrayer/watcher-on-the-wall/internal/watcher"
 	"github.com/spf13/cobra"
 )
@@ -75,18 +75,32 @@ func runStart(cmd *cobra.Command, args []string) error {
 	ipcServer.Accept()
 	d.OnCleanup(func() { ipcServer.Close() })
 
-	// Set up git repo, state, and watcher.
-	repo := git.NewRepo(repoRoot)
-	store := state.NewStore(repoRoot)
+	// Open SQLite database.
+	db, err := store.Open(filepath.Join(repoRoot, ".watcher", "watcher.db"))
+	if err != nil {
+		return fmt.Errorf("opening database: %w", err)
+	}
+	d.OnCleanup(func() { db.Close() })
 
-	w := watcher.New(repo, store, 0)
+	// Set up git repo and watcher (store satisfies BranchTracker).
+	repo := git.NewRepo(repoRoot)
+	w := watcher.New(repo, db, 0)
 
 	// Set up backend.
 	be := claudecode.New()
 
-	// Set up orchestrator.
+	// Set up in-memory proposal store, pre-populated from DB.
 	proposals := newProposalStore()
-	handler := &ipcResultHandler{server: ipcServer, store: proposals}
+	pending, err := db.ListPendingProposals(context.Background())
+	if err != nil {
+		log.Printf("warning: failed to load pending proposals from DB: %v", err)
+	}
+	for _, p := range pending {
+		proposals.Restore(p.ID, p.AgentName, p.Reasoning, p.Diff)
+	}
+
+	// Set up orchestrator.
+	handler := &ipcResultHandler{server: ipcServer, store: proposals, db: db}
 	orch := orchestrator.New(cfg, repo, be, handler)
 
 	// Start watching.
@@ -109,7 +123,7 @@ func runStart(cmd *cobra.Command, args []string) error {
 	// Handle incoming IPC messages.
 	go func() {
 		for msg := range ipcServer.Incoming() {
-			handleIPCMessage(msg, ipcServer, d, cfg, repo, proposals)
+			handleIPCMessage(msg, ipcServer, d, cfg, repo, proposals, db)
 		}
 	}()
 
@@ -153,6 +167,16 @@ func (s *proposalStore) Add(agent config.Agent, result *backend.Result) string {
 	return id
 }
 
+// Restore re-populates a proposal from DB state (no file changes available).
+func (s *proposalStore) Restore(id, agentName, reasoning, diff string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.proposals[id] = pendingProposal{
+		Agent:  config.Agent{Name: agentName},
+		Result: &backend.Result{Reasoning: reasoning},
+	}
+}
+
 func (s *proposalStore) Get(id string) (pendingProposal, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -166,10 +190,70 @@ func (s *proposalStore) Remove(id string) {
 	delete(s.proposals, id)
 }
 
-// ipcResultHandler sends agent results over IPC.
+// ipcResultHandler sends agent results over IPC and persists to the database.
 type ipcResultHandler struct {
 	server *ipc.Server
 	store  *proposalStore
+	db     *store.Store
+}
+
+func (h *ipcResultHandler) HandleAgentStart(agent config.Agent, commitSHA string) int64 {
+	now := time.Now()
+
+	run := &store.AgentRun{
+		AgentName: agent.Name,
+		CommitSHA: commitSHA,
+		Status:    "running",
+		StartedAt: now,
+	}
+	runID, err := h.db.InsertAgentRun(context.Background(), run)
+	if err != nil {
+		log.Printf("db: failed to insert agent run: %v", err)
+	}
+
+	h.server.Broadcast(ipc.Message{
+		Type: ipc.MsgAgentStarted,
+		Payload: ipc.AgentStartedPayload{
+			AgentName: agent.Name,
+			CommitSHA: commitSHA,
+			StartedAt: now,
+		},
+	})
+
+	return runID
+}
+
+func (h *ipcResultHandler) HandleAgentEnd(runID int64, agent config.Agent, result *backend.Result, runErr error) {
+	now := time.Now()
+	status := "completed"
+	var reasoning, errMsg string
+
+	if runErr != nil {
+		status = "failed"
+		errMsg = runErr.Error()
+	} else if result != nil {
+		reasoning = result.Reasoning
+		if result.Error != nil {
+			status = "failed"
+			errMsg = result.Error.Error()
+		}
+	}
+
+	if err := h.db.UpdateAgentRun(context.Background(), runID, status, reasoning, errMsg, now); err != nil {
+		log.Printf("db: failed to update agent run: %v", err)
+	}
+
+	h.server.Broadcast(ipc.Message{
+		Type: ipc.MsgAgentCompleted,
+		Payload: ipc.AgentCompletedPayload{
+			AgentName: agent.Name,
+			CommitSHA: "",
+			Reasoning: reasoning,
+			Success:   status == "completed",
+			Error:     errMsg,
+			EndedAt:   now,
+		},
+	})
 }
 
 func (h *ipcResultHandler) HandleReport(agent config.Agent, result *backend.Result) {
@@ -182,13 +266,30 @@ func (h *ipcResultHandler) HandleReport(agent config.Agent, result *backend.Resu
 	})
 }
 
-func (h *ipcResultHandler) HandleProposal(agent config.Agent, result *backend.Result) {
+func (h *ipcResultHandler) HandleProposal(runID int64, agent config.Agent, result *backend.Result) {
 	id := h.store.Add(agent, result)
 
 	// Build a summary diff from file changes.
 	var diff string
 	for path := range result.FileChanges {
 		diff += fmt.Sprintf("modified: %s\n", path)
+	}
+
+	now := time.Now()
+
+	// Persist proposal to database.
+	dbProposal := &store.Proposal{
+		ID:        id,
+		RunID:     runID,
+		AgentName: agent.Name,
+		Reasoning: result.Reasoning,
+		Diff:      diff,
+		Status:    "pending",
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	if err := h.db.InsertProposal(context.Background(), dbProposal); err != nil {
+		log.Printf("db: failed to insert proposal: %v", err)
 	}
 
 	h.server.Broadcast(ipc.Message{
@@ -198,12 +299,12 @@ func (h *ipcResultHandler) HandleProposal(agent config.Agent, result *backend.Re
 			AgentName: agent.Name,
 			Reasoning: result.Reasoning,
 			Diff:      diff,
-			CreatedAt: time.Now(),
+			CreatedAt: now,
 		},
 	})
 }
 
-func handleIPCMessage(msg ipc.Message, server *ipc.Server, d *daemon.Daemon, cfg *config.Config, repo *git.Repo, store *proposalStore) {
+func handleIPCMessage(msg ipc.Message, server *ipc.Server, d *daemon.Daemon, cfg *config.Config, repo *git.Repo, proposals *proposalStore, db *store.Store) {
 	switch msg.Type {
 	case ipc.MsgStatusRequest:
 		running, pid := d.IsRunning()
@@ -215,9 +316,57 @@ func handleIPCMessage(msg ipc.Message, server *ipc.Server, d *daemon.Daemon, cfg
 				AgentCount: len(cfg.Agents),
 			},
 		})
+	case ipc.MsgHistoryRequest:
+		ctx := context.Background()
+		runs, err := db.ListAgentRuns(ctx, 50)
+		if err != nil {
+			log.Printf("history: failed to list agent runs: %v", err)
+		}
+		pendingProps, err := db.ListPendingProposals(ctx)
+		if err != nil {
+			log.Printf("history: failed to list pending proposals: %v", err)
+		}
+
+		var runSummaries []ipc.AgentRunSummary
+		for _, r := range runs {
+			s := ipc.AgentRunSummary{
+				ID:        r.ID,
+				AgentName: r.AgentName,
+				CommitSHA: r.CommitSHA,
+				Status:    r.Status,
+				Reasoning: r.Reasoning,
+				Error:     r.Error,
+				StartedAt: r.StartedAt,
+			}
+			if r.EndedAt != nil {
+				s.EndedAt = *r.EndedAt
+			}
+			runSummaries = append(runSummaries, s)
+		}
+
+		var propSummaries []ipc.ProposalSummary
+		for _, p := range pendingProps {
+			propSummaries = append(propSummaries, ipc.ProposalSummary{
+				ID:        p.ID,
+				AgentName: p.AgentName,
+				CommitSHA: p.CommitSHA,
+				Reasoning: p.Reasoning,
+				Diff:      p.Diff,
+				Status:    p.Status,
+				CreatedAt: p.CreatedAt,
+			})
+		}
+
+		server.Broadcast(ipc.Message{
+			Type: ipc.MsgHistoryResponse,
+			Payload: ipc.HistoryResponsePayload{
+				Runs:      runSummaries,
+				Proposals: propSummaries,
+			},
+		})
 	case ipc.MsgApproveProposal:
 		if p, ok := msg.Payload.(ipc.ProposalActionPayload); ok {
-			proposal, found := store.Get(p.ID)
+			proposal, found := proposals.Get(p.ID)
 			if !found {
 				log.Printf("approve: unknown proposal %s", p.ID)
 				return
@@ -275,12 +424,18 @@ func handleIPCMessage(msg ipc.Message, server *ipc.Server, d *daemon.Daemon, cfg
 				log.Printf("approve: commit failed: %v", err)
 				return
 			}
-			store.Remove(p.ID)
+			proposals.Remove(p.ID)
+			if err := db.UpdateProposalStatus(context.Background(), p.ID, "approved"); err != nil {
+				log.Printf("db: failed to update proposal status: %v", err)
+			}
 			log.Printf("approved and committed proposal %s from %s", p.ID, proposal.Agent.Name)
 		}
 	case ipc.MsgRejectProposal:
 		if p, ok := msg.Payload.(ipc.ProposalActionPayload); ok {
-			store.Remove(p.ID)
+			proposals.Remove(p.ID)
+			if err := db.UpdateProposalStatus(context.Background(), p.ID, "rejected"); err != nil {
+				log.Printf("db: failed to update proposal status: %v", err)
+			}
 			log.Printf("rejected proposal %s", p.ID)
 		}
 	}
