@@ -1,5 +1,5 @@
 # Binaries
-watcher
+/watcher
 *.exe
 *.exe~
 *.dll
