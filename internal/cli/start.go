@@ -226,35 +226,45 @@ func handleIPCMessage(msg ipc.Message, server *ipc.Server, d *daemon.Daemon, cfg
 				log.Printf("approve: proposal %s has no file changes to apply", p.ID)
 				return
 			}
-			// Validate and apply file changes.
-			var files []string
+			// Pass 1: validate all paths before writing anything.
+			type validatedFile struct {
+				safePath string
+				absPath  string
+				content  string
+			}
+			var validated []validatedFile
 			for relPath, content := range proposal.Result.FileChanges {
 				safePath, err := safeRepoPath(repo.Path, relPath)
 				if err != nil {
 					log.Printf("approve: invalid path %q: %v", relPath, err)
 					return
 				}
-				// Re-check can_edit permissions on the resolved path.
 				if !permissions.IsAllowed(safePath, proposal.Agent.CanEdit) {
 					log.Printf("approve: agent %s not allowed to edit %q", proposal.Agent.Name, safePath)
 					return
 				}
-				absPath := filepath.Join(repo.Path, safePath)
-				// Create parent directories if needed.
-				if err := os.MkdirAll(filepath.Dir(absPath), 0o755); err != nil {
-					log.Printf("approve: creating dirs for %s: %v", safePath, err)
+				validated = append(validated, validatedFile{
+					safePath: safePath,
+					absPath:  filepath.Join(repo.Path, safePath),
+					content:  content,
+				})
+			}
+			// Pass 2: write all validated files.
+			var files []string
+			for _, vf := range validated {
+				if err := os.MkdirAll(filepath.Dir(vf.absPath), 0o755); err != nil {
+					log.Printf("approve: creating dirs for %s: %v", vf.safePath, err)
 					return
 				}
-				// Preserve existing file mode when overwriting.
 				mode := os.FileMode(0o644)
-				if info, err := os.Stat(absPath); err == nil {
+				if info, err := os.Stat(vf.absPath); err == nil {
 					mode = info.Mode()
 				}
-				if err := os.WriteFile(absPath, []byte(content), mode); err != nil {
-					log.Printf("approve: writing %s: %v", safePath, err)
+				if err := os.WriteFile(vf.absPath, []byte(vf.content), mode); err != nil {
+					log.Printf("approve: writing %s: %v", vf.safePath, err)
 					return
 				}
-				files = append(files, safePath)
+				files = append(files, vf.safePath)
 			}
 			if err := repo.Add(files...); err != nil {
 				log.Printf("approve: staging files: %v", err)
@@ -277,11 +287,11 @@ func handleIPCMessage(msg ipc.Message, server *ipc.Server, d *daemon.Daemon, cfg
 }
 
 // safeRepoPath cleans a file path from agent output and validates it stays
-// within the repository root. Returns the cleaned relative path.
+// within the repository root after symlink resolution. Returns the cleaned
+// relative path.
 func safeRepoPath(repoRoot, path string) (string, error) {
 	cleaned := filepath.Clean(path)
 	if filepath.IsAbs(cleaned) {
-		// Try to make it relative to repo root.
 		rel, err := filepath.Rel(repoRoot, cleaned)
 		if err != nil {
 			return "", fmt.Errorf("absolute path %q is not within repo", path)
@@ -292,5 +302,25 @@ func safeRepoPath(repoRoot, path string) (string, error) {
 	if strings.HasPrefix(cleaned, ".."+string(filepath.Separator)) || cleaned == ".." {
 		return "", fmt.Errorf("path %q escapes repository root", path)
 	}
+
+	// Resolve symlinks to ensure the real destination is inside the repo.
+	// Resolve the repo root canonically first.
+	canonRoot, err := filepath.EvalSymlinks(repoRoot)
+	if err != nil {
+		return "", fmt.Errorf("resolving repo root: %w", err)
+	}
+	// Resolve the target's existing parent (the file itself may not exist yet).
+	absTarget := filepath.Join(repoRoot, cleaned)
+	parentDir := filepath.Dir(absTarget)
+	if canonParent, err := filepath.EvalSymlinks(parentDir); err == nil {
+		// Parent exists -- verify resolved path stays under repo root.
+		resolved := filepath.Join(canonParent, filepath.Base(absTarget))
+		if !strings.HasPrefix(resolved, canonRoot+string(filepath.Separator)) && resolved != canonRoot {
+			return "", fmt.Errorf("path %q resolves outside repository root via symlink", path)
+		}
+	}
+	// If parent doesn't exist yet, it will be created by MkdirAll from
+	// validated relative components, so symlink escape is not possible.
+
 	return cleaned, nil
 }
