@@ -21,6 +21,10 @@ const (
 	MsgApproveProposal MessageType = "approve_proposal"
 	MsgRejectProposal  MessageType = "reject_proposal"
 	MsgStatusRequest   MessageType = "status_request"
+	MsgHistoryRequest  MessageType = "history_request"
+
+	// Daemon -> TUI history response
+	MsgHistoryResponse MessageType = "history_response"
 )
 
 // Message is the envelope for all IPC communication.
@@ -79,6 +83,12 @@ func (m *Message) UnmarshalJSON(data []byte) error {
 		payload = p
 	case MsgStatusResponse:
 		var p StatusResponsePayload
+		if err := json.Unmarshal(raw.Payload, &p); err != nil {
+			return fmt.Errorf("decoding %s payload: %w", raw.Type, err)
+		}
+		payload = p
+	case MsgHistoryResponse:
+		var p HistoryResponsePayload
 		if err := json.Unmarshal(raw.Payload, &p); err != nil {
 			return fmt.Errorf("decoding %s payload: %w", raw.Type, err)
 		}
@@ -142,4 +152,33 @@ type StatusResponsePayload struct {
 	AgentCount     int           `json:"agent_count"`
 	PendingCount   int           `json:"pending_count"`
 	RecentActivity []string      `json:"recent_activity"`
+}
+
+// AgentRunSummary is a lightweight view of an agent run for history responses.
+type AgentRunSummary struct {
+	ID        int64     `json:"id"`
+	AgentName string    `json:"agent_name"`
+	CommitSHA string    `json:"commit_sha"`
+	Status    string    `json:"status"`
+	Reasoning string    `json:"reasoning"`
+	Error     string    `json:"error,omitempty"`
+	StartedAt time.Time `json:"started_at"`
+	EndedAt   time.Time `json:"ended_at,omitempty"`
+}
+
+// ProposalSummary is a lightweight view of a proposal for history responses.
+type ProposalSummary struct {
+	ID        string    `json:"id"`
+	AgentName string    `json:"agent_name"`
+	CommitSHA string    `json:"commit_sha"`
+	Reasoning string    `json:"reasoning"`
+	Diff      string    `json:"diff"`
+	Status    string    `json:"status"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// HistoryResponsePayload is sent in response to a history request.
+type HistoryResponsePayload struct {
+	Runs      []AgentRunSummary `json:"runs"`
+	Proposals []ProposalSummary `json:"proposals"`
 }

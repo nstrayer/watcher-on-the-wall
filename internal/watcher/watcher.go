@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/nicholasstrayer/watcher-on-the-wall/internal/git"
-	"github.com/nicholasstrayer/watcher-on-the-wall/internal/state"
 )
 
 // DefaultPollInterval is the default interval between HEAD checks.
@@ -21,21 +20,27 @@ type CommitEvent struct {
 	Files    []string
 }
 
+// BranchTracker persists the last-seen commit SHA per branch.
+type BranchTracker interface {
+	GetBranchSHA(ctx context.Context, branch string) (string, error)
+	SetBranchSHA(ctx context.Context, branch, sha string) error
+}
+
 // Watcher polls a git repo for new commits and emits events.
 type Watcher struct {
 	repo     *git.Repo
-	store    *state.Store
+	tracker  BranchTracker
 	interval time.Duration
 }
 
 // New creates a Watcher for the given repo.
-func New(repo *git.Repo, store *state.Store, interval time.Duration) *Watcher {
+func New(repo *git.Repo, tracker BranchTracker, interval time.Duration) *Watcher {
 	if interval == 0 {
 		interval = DefaultPollInterval
 	}
 	return &Watcher{
 		repo:     repo,
-		store:    store,
+		tracker:  tracker,
 		interval: interval,
 	}
 }
@@ -43,11 +48,6 @@ func New(repo *git.Repo, store *state.Store, interval time.Duration) *Watcher {
 // Watch starts the polling loop. It sends CommitEvents on the returned channel.
 // The loop runs until the context is cancelled.
 func (w *Watcher) Watch(ctx context.Context) (<-chan CommitEvent, error) {
-	st, err := w.store.Load()
-	if err != nil {
-		return nil, err
-	}
-
 	ch := make(chan CommitEvent, 16)
 
 	go func() {
@@ -60,7 +60,7 @@ func (w *Watcher) Watch(ctx context.Context) (<-chan CommitEvent, error) {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				w.poll(ctx, st, ch)
+				w.poll(ctx, ch)
 			}
 		}
 	}()
@@ -68,7 +68,7 @@ func (w *Watcher) Watch(ctx context.Context) (<-chan CommitEvent, error) {
 	return ch, nil
 }
 
-func (w *Watcher) poll(ctx context.Context, st *state.State, ch chan<- CommitEvent) {
+func (w *Watcher) poll(ctx context.Context, ch chan<- CommitEvent) {
 	branch, err := w.repo.Branch()
 	if err != nil {
 		log.Printf("watcher: error getting branch: %v", err)
@@ -81,7 +81,12 @@ func (w *Watcher) poll(ctx context.Context, st *state.State, ch chan<- CommitEve
 		return
 	}
 
-	lastSHA := st.LastSHA[branch]
+	lastSHA, err := w.tracker.GetBranchSHA(ctx, branch)
+	if err != nil {
+		log.Printf("watcher: error getting branch SHA: %v", err)
+		return
+	}
+
 	if lastSHA == head {
 		return // no new commit
 	}
@@ -115,8 +120,7 @@ func (w *Watcher) poll(ctx context.Context, st *state.State, ch chan<- CommitEve
 		return
 	}
 
-	st.LastSHA[branch] = head
-	if err := w.store.Save(st); err != nil {
-		log.Printf("watcher: error saving state: %v", err)
+	if err := w.tracker.SetBranchSHA(ctx, branch, head); err != nil {
+		log.Printf("watcher: error saving branch SHA: %v", err)
 	}
 }

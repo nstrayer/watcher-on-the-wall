@@ -22,10 +22,12 @@ type AgentResult struct {
 	Err     error
 }
 
-// ResultHandler is called after each agent completes.
+// ResultHandler is called at each stage of an agent's lifecycle.
 type ResultHandler interface {
+	HandleAgentStart(agent config.Agent, commitSHA string) int64
+	HandleAgentEnd(runID int64, agent config.Agent, result *backend.Result, err error)
 	HandleReport(agent config.Agent, result *backend.Result)
-	HandleProposal(agent config.Agent, result *backend.Result)
+	HandleProposal(runID int64, agent config.Agent, result *backend.Result)
 }
 
 // Orchestrator coordinates commit events, agent matching, and backend dispatch.
@@ -110,6 +112,14 @@ func (o *Orchestrator) dispatchAgent(ctx context.Context, agent config.Agent, ev
 		return
 	}
 
+	commitSHA := events[len(events)-1].NewSHA
+
+	// Notify handler that agent is starting.
+	var runID int64
+	if o.handler != nil {
+		runID = o.handler.HandleAgentStart(agent, commitSHA)
+	}
+
 	// Build accumulated diff from all events.
 	diff := accumulateDiff(events)
 
@@ -122,6 +132,12 @@ func (o *Orchestrator) dispatchAgent(ctx context.Context, agent config.Agent, ev
 	}
 
 	result, err := o.backend.Run(ctx, req)
+
+	// Notify handler that agent finished (success or failure).
+	if o.handler != nil {
+		o.handler.HandleAgentEnd(runID, agent, result, err)
+	}
+
 	if err != nil {
 		log.Printf("orchestrator: agent %q failed: %v", agent.Name, err)
 		return
@@ -132,7 +148,7 @@ func (o *Orchestrator) dispatchAgent(ctx context.Context, agent config.Agent, ev
 		return
 	}
 
-	o.processResult(ctx, agent, result, events[len(events)-1].NewSHA)
+	o.processResult(ctx, agent, result, runID, commitSHA)
 }
 
 // DispatchParallel runs multiple agents in parallel against the same event.
@@ -174,7 +190,7 @@ func (o *Orchestrator) DispatchParallel(ctx context.Context, agents []config.Age
 }
 
 // processResult handles the output from an agent based on its can_commit policy.
-func (o *Orchestrator) processResult(ctx context.Context, agent config.Agent, result *backend.Result, headSHA string) {
+func (o *Orchestrator) processResult(ctx context.Context, agent config.Agent, result *backend.Result, runID int64, headSHA string) {
 	// Check file permissions if there are file changes.
 	if len(result.FileChanges) > 0 {
 		changedFiles := make([]string, 0, len(result.FileChanges))
@@ -192,7 +208,7 @@ func (o *Orchestrator) processResult(ctx context.Context, agent config.Agent, re
 		o.autoCommit(agent, result)
 	case config.CommitPolicyPrompt:
 		if o.handler != nil {
-			o.handler.HandleProposal(agent, result)
+			o.handler.HandleProposal(runID, agent, result)
 		}
 	case config.CommitPolicyFalse:
 		if o.handler != nil {
