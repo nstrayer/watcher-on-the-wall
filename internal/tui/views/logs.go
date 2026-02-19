@@ -9,12 +9,6 @@ import (
 	"github.com/charmbracelet/lipgloss"
 )
 
-// LogEntry represents a single log line.
-type LogEntry struct {
-	AgentName string
-	Text      string
-}
-
 // logItem implements list.DefaultItem for the logs list.
 type logItem struct {
 	agent string

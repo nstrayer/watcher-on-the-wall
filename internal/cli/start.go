@@ -309,18 +309,27 @@ func safeRepoPath(repoRoot, path string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("resolving repo root: %w", err)
 	}
-	// Resolve the target's existing parent (the file itself may not exist yet).
+	// Walk up the path to find the nearest existing ancestor and resolve
+	// symlinks. This prevents bypasses where a symlinked component has a
+	// non-existent child (EvalSymlinks would fail on the full parent).
 	absTarget := filepath.Join(repoRoot, cleaned)
-	parentDir := filepath.Dir(absTarget)
-	if canonParent, err := filepath.EvalSymlinks(parentDir); err == nil {
-		// Parent exists -- verify resolved path stays under repo root.
-		resolved := filepath.Join(canonParent, filepath.Base(absTarget))
-		if !strings.HasPrefix(resolved, canonRoot+string(filepath.Separator)) && resolved != canonRoot {
-			return "", fmt.Errorf("path %q resolves outside repository root via symlink", path)
+	cur := absTarget
+	for {
+		canonCur, err := filepath.EvalSymlinks(cur)
+		if err == nil {
+			// cur exists -- verify it resolves under repo root.
+			if !strings.HasPrefix(canonCur, canonRoot+string(filepath.Separator)) && canonCur != canonRoot {
+				return "", fmt.Errorf("path %q resolves outside repository root via symlink", path)
+			}
+			break
 		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			// Reached filesystem root without finding an existing ancestor.
+			return "", fmt.Errorf("path %q has no existing ancestor within repo", path)
+		}
+		cur = parent
 	}
-	// If parent doesn't exist yet, it will be created by MkdirAll from
-	// validated relative components, so symlink escape is not possible.
 
 	return cleaned, nil
 }

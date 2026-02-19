@@ -104,6 +104,9 @@ func (d *DashboardView) setAgentStatus(name, status, msg string) {
 			d.agents[i].Status = status
 			d.agents[i].LastMsg = msg
 			d.rebuildItems()
+			if d.viewing && d.selected == i {
+				d.updateDetail()
+			}
 			return
 		}
 	}

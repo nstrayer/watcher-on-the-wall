@@ -35,15 +35,13 @@ func runDashboard(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("daemon is not running -- start it with 'watcher start'")
 	}
 
-	// Load config to get agent names.
-	cfg, err := config.Load(repoRoot, configPath)
-	if err != nil {
-		return fmt.Errorf("loading config: %w", err)
-	}
-
-	agentNames := make([]string, len(cfg.Agents))
-	for i, a := range cfg.Agents {
-		agentNames[i] = a.Name
+	// Load config to get agent names (best-effort; dashboard can run without it).
+	var agentNames []string
+	if cfg, err := config.Load(repoRoot, configPath); err == nil {
+		agentNames = make([]string, len(cfg.Agents))
+		for i, a := range cfg.Agents {
+			agentNames[i] = a.Name
+		}
 	}
 
 	// Connect to the daemon over IPC.
