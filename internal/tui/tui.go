@@ -263,6 +263,7 @@ func (m *Model) handleHistory(h ipc.HistoryResponsePayload) {
 func (m *Model) refreshAfterData() {
 	m.statusBar.Update(m.tree)
 	m.treeView.Rebuild(m.tree, m.filter.Text)
+	m.detail.Refresh()
 }
 
 // requestHistory sends a history request to the daemon on connect.

@@ -24,6 +24,17 @@ func (d *DetailOverlay) Show(run *RunEntry) {
 	d.rebuildContent()
 }
 
+// Refresh rebuilds the viewport content from the current run pointer,
+// preserving the current scroll position. Call after IPC updates so the
+// overlay reflects the latest state.
+func (d *DetailOverlay) Refresh() {
+	if d.visible && d.run != nil {
+		yOffset := d.viewport.YOffset
+		d.setContent()
+		d.viewport.SetYOffset(yOffset)
+	}
+}
+
 // Hide closes the overlay.
 func (d *DetailOverlay) Hide() {
 	d.visible = false
@@ -54,7 +65,7 @@ func (d *DetailOverlay) Update(msg tea.Msg) (*Action, tea.Cmd) {
 
 	if msg, ok := msg.(tea.KeyMsg); ok {
 		switch msg.String() {
-		case "esc":
+		case "esc", "q":
 			d.Hide()
 			return nil, nil
 		case "a":
@@ -84,6 +95,11 @@ func (d *DetailOverlay) View() string {
 }
 
 func (d *DetailOverlay) rebuildContent() {
+	d.setContent()
+	d.viewport.GotoTop()
+}
+
+func (d *DetailOverlay) setContent() {
 	if d.run == nil {
 		d.viewport.SetContent("")
 		return
@@ -130,12 +146,11 @@ func (d *DetailOverlay) rebuildContent() {
 	}
 
 	d.viewport.SetContent(sb.String())
-	d.viewport.GotoTop()
 }
 
 func (d *DetailOverlay) renderFooter() string {
 	if d.run != nil && d.run.ProposalID != "" {
-		return styleDetailFooter.Render("[a]pprove  [r]eject  [esc] back")
+		return styleDetailFooter.Render("[a]pprove  [r]eject  [q/esc] back")
 	}
-	return styleDetailFooter.Render("[esc] back  scroll: up/down")
+	return styleDetailFooter.Render("[q/esc] back  scroll: up/down")
 }
