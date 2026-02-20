@@ -4,35 +4,48 @@ A CLI tool that runs LLM agents automatically on each git commit. It watches a r
 
 ## Prerequisites
 
-- Go 1.24+
 - [Claude Code CLI](https://docs.anthropic.com/claude-code) installed and available on `$PATH`
+
+## Install
+
+### Download a binary
+
+Grab the latest release from the [GitHub Releases](https://github.com/nicholasstrayer/watcher-on-the-wall/releases) page:
+
+```bash
+# Example for macOS (Apple Silicon)
+curl -Lo watcher.tar.gz https://github.com/nicholasstrayer/watcher-on-the-wall/releases/latest/download/watcher_darwin_arm64.tar.gz
+tar xzf watcher.tar.gz
+sudo mv watcher /usr/local/bin/
+```
+
+### `go install`
+
+```bash
+go install github.com/nicholasstrayer/watcher-on-the-wall/cmd/watcher@latest
+```
+
+### Build from source
+
+Requires Go 1.24+.
+
+```bash
+git clone https://github.com/nicholasstrayer/watcher-on-the-wall.git
+cd watcher-on-the-wall
+go build -o watcher ./cmd/watcher
+```
 
 ## Quick start
 
 ```bash
-go build -o watcher ./cmd/watcher
-./watcher init           # interactive setup wizard
-./watcher start          # start the background daemon
-./watcher dashboard      # open the terminal UI
+watcher init           # interactive setup wizard
+watcher start          # start the background daemon
+watcher dashboard      # open the terminal UI
 ```
 
 ## Usage on another repo
 
-Build the binary once, then use it from any git repository:
-
-```bash
-# Build
-cd /path/to/watcher-on-the-wall
-go build -o watcher ./cmd/watcher
-
-# Use in a target repo
-cd /path/to/your-project
-/path/to/watcher init
-/path/to/watcher start
-/path/to/watcher dashboard
-```
-
-Or add the binary to your `$PATH` and run `watcher` from any repo.
+`watcher` works from any git repository. Just `cd` into the repo and run the commands above.
 
 ## Commands
 
