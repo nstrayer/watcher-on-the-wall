@@ -55,6 +55,25 @@ Report findings but do not modify any files.`,
 		CanEdit:   []string{},
 		CanCommit: config.CommitPolicyFalse,
 	},
+	"claude-notes": {
+		Name: "claude-notes",
+		Prompt: `Review the diff and identify information worth preserving for
+future development sessions -- architectural decisions, non-obvious
+patterns, conventions, important gotchas, or key API contracts.
+
+Record notes in thoughts/agent-notes/ using descriptive filenames
+grouped by topic (e.g. config-system.md, ipc-protocol.md).
+Update or consolidate existing notes when the diff changes documented
+behavior rather than appending duplicate information.
+Keep notes concise and factual. Skip commits that are trivial or
+self-explanatory.
+
+If CLAUDE.md does not already mention thoughts/agent-notes/, add a
+brief pointer so future sessions know where to find these notes.`,
+		Backend:   "claude-code",
+		CanEdit:   []string{"thoughts/**", "CLAUDE.md"},
+		CanCommit: config.CommitPolicyTrue,
+	},
 }
 
 func runInit(cmd *cobra.Command, args []string) error {
@@ -89,8 +108,9 @@ func runInit(cmd *cobra.Command, args []string) error {
 	fmt.Println("  1. Docs sync     - Keep documentation up to date with code changes")
 	fmt.Println("  2. Changelog     - Automatically maintain CHANGELOG.md")
 	fmt.Println("  3. Security      - Review diffs for common security issues")
-	fmt.Println("  4. All of above  - Enable all three preset agents")
-	fmt.Println("  5. Custom        - Define your own agent")
+	fmt.Println("  4. Claude notes  - Maintain agent-readable notes about the codebase")
+	fmt.Println("  5. All of above  - Enable all preset agents")
+	fmt.Println("  6. Custom        - Define your own agent")
 	fmt.Println()
 	fmt.Print("Enter choices (comma-separated, e.g. 1,3): ")
 
@@ -111,8 +131,12 @@ func runInit(cmd *cobra.Command, args []string) error {
 		case "3":
 			agents = append(agents, presets["security-review"])
 		case "4":
-			agents = append(agents, presets["docs-sync"], presets["changelog"], presets["security-review"])
+			agents = append(agents, presets["claude-notes"])
 		case "5":
+			for _, p := range presets {
+				agents = append(agents, p)
+			}
+		case "6":
 			agent, err := promptCustomAgent(reader)
 			if err != nil {
 				return err
