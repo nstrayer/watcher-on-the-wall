@@ -11,6 +11,7 @@ type MessageType string
 
 const (
 	// Daemon -> TUI messages
+	MsgCommitDetected MessageType = "commit_detected"
 	MsgAgentStarted   MessageType = "agent_started"
 	MsgAgentCompleted MessageType = "agent_completed"
 	MsgProposalReady  MessageType = "proposal_ready"
@@ -51,6 +52,12 @@ func (m *Message) UnmarshalJSON(data []byte) error {
 
 	var payload any
 	switch raw.Type {
+	case MsgCommitDetected:
+		var p CommitDetectedPayload
+		if err := json.Unmarshal(raw.Payload, &p); err != nil {
+			return fmt.Errorf("decoding %s payload: %w", raw.Type, err)
+		}
+		payload = p
 	case MsgAgentStarted:
 		var p AgentStartedPayload
 		if err := json.Unmarshal(raw.Payload, &p); err != nil {
@@ -102,6 +109,13 @@ func (m *Message) UnmarshalJSON(data []byte) error {
 
 	m.Payload = payload
 	return nil
+}
+
+// CommitDetectedPayload is sent when the orchestrator receives a commit event.
+type CommitDetectedPayload struct {
+	Branch     string    `json:"branch"`
+	CommitSHA  string    `json:"commit_sha"`
+	DetectedAt time.Time `json:"detected_at"`
 }
 
 // AgentStartedPayload is sent when an agent begins running.

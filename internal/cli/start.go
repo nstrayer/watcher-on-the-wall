@@ -197,6 +197,17 @@ type ipcResultHandler struct {
 	db     *store.Store
 }
 
+func (h *ipcResultHandler) HandleCommitDetected(branch, commitSHA string) {
+	h.server.Broadcast(ipc.Message{
+		Type: ipc.MsgCommitDetected,
+		Payload: ipc.CommitDetectedPayload{
+			Branch:     branch,
+			CommitSHA:  commitSHA,
+			DetectedAt: time.Now(),
+		},
+	})
+}
+
 func (h *ipcResultHandler) HandleAgentStart(agent config.Agent, commitSHA string) int64 {
 	now := time.Now()
 

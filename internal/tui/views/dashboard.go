@@ -13,30 +13,41 @@ import (
 
 // AgentStatus tracks the display state of a single agent.
 type AgentStatus struct {
-	Name    string
-	Status  string // "idle", "running", "completed", "error"
-	LastMsg string
+	Name      string
+	Status    string // "idle", "running", "completed", "error"
+	LastMsg   string
+	CommitSHA string
 }
 
 // dashboardItem implements list.DefaultItem for the agent list.
 type dashboardItem struct {
-	name   string
-	status string
+	name      string
+	status    string
+	commitSHA string
 }
 
-func (i dashboardItem) Title() string       { return i.name }
-func (i dashboardItem) Description() string { return statusIcon(i.status) + " " + i.status }
+func (i dashboardItem) Title() string { return i.name }
+func (i dashboardItem) Description() string {
+	desc := statusIcon(i.status) + " " + i.status
+	if i.status == "running" && i.commitSHA != "" {
+		desc += " (" + shortSHA(i.commitSHA) + ")"
+	}
+	return desc
+}
 func (i dashboardItem) FilterValue() string { return i.name }
 
 // DashboardView shows agent statuses in a navigable list.
 type DashboardView struct {
-	agents   []AgentStatus
-	list     list.Model
-	detail   viewport.Model
-	viewing  bool
-	selected int
-	width    int
-	height   int
+	agents        []AgentStatus
+	list          list.Model
+	detail        viewport.Model
+	viewing       bool
+	selected      int
+	width         int
+	height        int
+	runningAgents int
+	queuedCommits []string
+	activeCommits map[string]int // SHA -> number of running agents
 }
 
 // NewDashboardView creates a new dashboard.
@@ -49,14 +60,17 @@ func NewDashboardView() DashboardView {
 	l.SetStatusBarItemName("agent", "agents")
 	l.SetShowHelp(false)
 
-	return DashboardView{list: l}
+	return DashboardView{
+		list:          l,
+		activeCommits: make(map[string]int),
+	}
 }
 
 // SetSize updates the view dimensions.
 func (d *DashboardView) SetSize(w, h int) {
 	d.width = w
 	d.height = h
-	d.list.SetSize(w, h)
+	d.list.SetSize(w, h-1) // -1 for pipeline status header
 	d.detail.Width = w
 	d.detail.Height = h - 1
 }
@@ -75,34 +89,61 @@ func (d *DashboardView) SetAgents(names []string) {
 // HandleMessage updates the dashboard based on an IPC message.
 func (d *DashboardView) HandleMessage(msg ipc.Message) {
 	switch msg.Type {
+	case ipc.MsgCommitDetected:
+		if p, ok := msg.Payload.(ipc.CommitDetectedPayload); ok {
+			d.queuedCommits = append(d.queuedCommits, p.CommitSHA)
+		}
 	case ipc.MsgAgentStarted:
 		if p, ok := msg.Payload.(ipc.AgentStartedPayload); ok {
-			d.setAgentStatus(p.AgentName, "running", "")
+			d.runningAgents++
+			d.activeCommits[p.CommitSHA]++
+			d.removeQueued(p.CommitSHA)
+			d.setAgentStatus(p.AgentName, "running", "", p.CommitSHA)
 		}
 	case ipc.MsgAgentCompleted:
 		if p, ok := msg.Payload.(ipc.AgentCompletedPayload); ok {
+			d.runningAgents--
+			if d.runningAgents < 0 {
+				d.runningAgents = 0
+			}
+			if p.CommitSHA != "" {
+				d.activeCommits[p.CommitSHA]--
+				if d.activeCommits[p.CommitSHA] <= 0 {
+					delete(d.activeCommits, p.CommitSHA)
+				}
+			}
 			status := "completed"
 			if !p.Success {
 				status = "error"
 			}
-			d.setAgentStatus(p.AgentName, status, p.Reasoning)
+			d.setAgentStatus(p.AgentName, status, p.Reasoning, "")
 		}
 	case ipc.MsgReportReady:
 		if p, ok := msg.Payload.(ipc.ReportReadyPayload); ok {
-			d.setAgentStatus(p.AgentName, "completed", p.Reasoning)
+			d.setAgentStatus(p.AgentName, "completed", p.Reasoning, "")
 		}
 	case ipc.MsgProposalReady:
 		if p, ok := msg.Payload.(ipc.ProposalReadyPayload); ok {
-			d.setAgentStatus(p.AgentName, "completed", p.Reasoning)
+			d.setAgentStatus(p.AgentName, "completed", p.Reasoning, "")
 		}
 	}
 }
 
-func (d *DashboardView) setAgentStatus(name, status, msg string) {
+func (d *DashboardView) removeQueued(sha string) {
+	for i, s := range d.queuedCommits {
+		if s == sha {
+			d.queuedCommits = append(d.queuedCommits[:i], d.queuedCommits[i+1:]...)
+			return
+		}
+	}
+}
+
+func (d *DashboardView) setAgentStatus(name, status, msg, commitSHA string) {
 	for i := range d.agents {
 		if d.agents[i].Name == name {
 			d.agents[i].Status = status
 			d.agents[i].LastMsg = msg
+			d.agents[i].CommitSHA = commitSHA
 			d.rebuildItems()
 			if d.viewing && d.selected == i {
 				d.updateDetail()
@@ -110,14 +151,14 @@ func (d *DashboardView) setAgentStatus(name, status, msg string) {
 			return
 		}
 	}
-	d.agents = append(d.agents, AgentStatus{Name: name, Status: status, LastMsg: msg})
+	d.agents = append(d.agents, AgentStatus{Name: name, Status: status, LastMsg: msg, CommitSHA: commitSHA})
 	d.rebuildItems()
 }
 
 func (d *DashboardView) rebuildItems() {
 	items := make([]list.Item, len(d.agents))
 	for i, a := range d.agents {
-		items[i] = dashboardItem{name: a.Name, status: a.Status}
+		items[i] = dashboardItem{name: a.Name, status: a.Status, commitSHA: a.CommitSHA}
 	}
 	d.list.SetItems(items)
 }
@@ -175,6 +216,23 @@ func (d *DashboardView) updateDetail() {
 	d.detail.GotoTop()
 }
 
+// pipelineStatus returns a summary string for the pipeline header.
+func (d DashboardView) pipelineStatus() string {
+	queued := len(d.queuedCommits)
+	running := d.runningAgents
+	if queued == 0 && running == 0 {
+		return "Pipeline: idle"
+	}
+	var parts []string
+	if queued > 0 {
+		parts = append(parts, fmt.Sprintf("%d queued", queued))
+	}
+	if running > 0 {
+		parts = append(parts, fmt.Sprintf("%d running", running))
+	}
+	return "Pipeline: " + strings.Join(parts, " | ")
+}
+
 // View renders the dashboard.
 func (d DashboardView) View() string {
 	if d.viewing {
@@ -182,7 +240,9 @@ func (d DashboardView) View() string {
 			Render("[esc] back  scroll: up/down")
 		return d.detail.View() + "\n" + footer
 	}
-	return d.list.View()
+	header := lipgloss.NewStyle().Foreground(lipgloss.Color("6")).Bold(true).
+		Render(d.pipelineStatus())
+	return header + "\n" + d.list.View()
 }
 
 func statusIcon(status string) string {

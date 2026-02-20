@@ -24,6 +24,7 @@ type AgentResult struct {
 
 // ResultHandler is called at each stage of an agent's lifecycle.
 type ResultHandler interface {
+	HandleCommitDetected(branch, commitSHA string)
 	HandleAgentStart(agent config.Agent, commitSHA string) int64
 	HandleAgentEnd(runID int64, agent config.Agent, result *backend.Result, err error)
 	HandleReport(agent config.Agent, result *backend.Result)
@@ -89,6 +90,10 @@ func (o *Orchestrator) HandleEvent(ctx context.Context, event watcher.CommitEven
 		}
 		log.Printf("orchestrator: skipping watcher-generated commit %s", sha)
 		return
+	}
+
+	if o.handler != nil {
+		o.handler.HandleCommitDetected(event.Branch, event.NewSHA)
 	}
 
 	for _, agent := range o.cfg.Agents {

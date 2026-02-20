@@ -258,6 +258,8 @@ func sendReviewAction(client *ipc.Client, action *views.ReviewResult) tea.Cmd {
 
 func payloadAgentName(msg ipc.Message) string {
 	switch p := msg.Payload.(type) {
+	case ipc.CommitDetectedPayload:
+		return "watcher"
 	case ipc.AgentStartedPayload:
 		return p.AgentName
 	case ipc.AgentCompletedPayload:
@@ -273,6 +275,12 @@ func payloadAgentName(msg ipc.Message) string {
 
 func payloadSummary(msg ipc.Message) string {
 	switch p := msg.Payload.(type) {
+	case ipc.CommitDetectedPayload:
+		sha := p.CommitSHA
+		if len(sha) > 8 {
+			sha = sha[:8]
+		}
+		return "commit " + sha + " on " + p.Branch
 	case ipc.AgentStartedPayload:
 		return "started on " + p.CommitSHA
 	case ipc.AgentCompletedPayload:
