@@ -11,6 +11,7 @@ var rootCmd = &cobra.Command{
 	Long: `Watcher on the Wall watches a local git repository and runs
 user-configured LLM agents on each new commit. Agents can check docs,
 update changelogs, review for security issues, and more.`,
+	SilenceErrors: true,
 }
 
 // configPath is the global flag for a custom config file path.

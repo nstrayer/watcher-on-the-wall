@@ -62,12 +62,17 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		// Route keys by active mode.
 		if m.filter.Active {
+			wasActive := m.filter.Active
 			changed, cmd := m.filter.Update(msg)
 			if cmd != nil {
 				cmds = append(cmds, cmd)
 			}
 			if changed {
 				m.treeView.Rebuild(m.tree, m.filter.Text)
+			}
+			// Reclaim the filter row when deactivated.
+			if wasActive && !m.filter.Active {
+				m.distributeSize()
 			}
 			return m, tea.Batch(cmds...)
 		}
@@ -226,9 +231,7 @@ func (m *Model) handleIPC(msg ipc.Message) tea.Cmd {
 
 	// Bell on new proposal.
 	if gotProposal && m.bellOn {
-		cmds = append(cmds, func() tea.Msg {
-			return tea.Println("\a")
-		})
+		cmds = append(cmds, tea.Println("\a"))
 	}
 
 	// Continue listening.

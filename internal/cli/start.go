@@ -293,19 +293,22 @@ func (h *ipcResultHandler) HandleProposal(runID int64, agent config.Agent, resul
 
 	now := time.Now()
 
-	// Persist proposal to database.
-	dbProposal := &store.Proposal{
-		ID:        id,
-		RunID:     runID,
-		AgentName: agent.Name,
-		Reasoning: result.Reasoning,
-		Diff:      diff,
-		Status:    "pending",
-		CreatedAt: now,
-		UpdatedAt: now,
-	}
-	if err := h.db.InsertProposal(context.Background(), dbProposal); err != nil {
-		log.Printf("db: failed to insert proposal: %v", err)
+	// Persist proposal to database (skip if run insertion failed -- runID 0
+	// would violate the foreign key constraint).
+	if runID != 0 {
+		dbProposal := &store.Proposal{
+			ID:        id,
+			RunID:     runID,
+			AgentName: agent.Name,
+			Reasoning: result.Reasoning,
+			Diff:      diff,
+			Status:    "pending",
+			CreatedAt: now,
+			UpdatedAt: now,
+		}
+		if err := h.db.InsertProposal(context.Background(), dbProposal); err != nil {
+			log.Printf("db: failed to insert proposal: %v", err)
+		}
 	}
 
 	h.server.Broadcast(ipc.Message{

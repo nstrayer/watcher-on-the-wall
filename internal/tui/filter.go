@@ -51,6 +51,8 @@ func (f *FilterState) Update(msg tea.Msg) (changed bool, cmd tea.Cmd) {
 			return true, nil
 		case "enter":
 			f.Text = f.Input.Value()
+			f.Active = false
+			f.Input.Blur()
 			return true, nil
 		}
 	}

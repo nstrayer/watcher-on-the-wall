@@ -71,7 +71,7 @@ cd /path/to/your-project
 | `watcher scan` | Run agents with a `scan_prompt` against the full repo (no commit needed). Use `--agent <name>` to run a single agent. |
 | `watcher dashboard` | Open the interactive terminal UI (requires a running daemon). |
 
-All commands accept `--config <path>` to use a config file other than the default `.watcher/config.yml`.
+Most commands accept `--config <path>` to use a config file other than the default `.watcher/config.yml` (except `init`, which always writes to `.watcher/config.yml`).
 
 ## Configuration
 
@@ -120,21 +120,17 @@ The `init` wizard offers three built-in presets:
 
 ## TUI dashboard
 
-The dashboard (`watcher dashboard`) has three tabs, switchable with `Tab` or number keys `1`/`2`/`3`:
-
-| Tab | Contents |
-|-----|----------|
-| **Dashboard** | Live agent status per commit -- shows running, completed, and failed agents. |
-| **Review** | Pending proposals from `can_commit: prompt` agents. Approve or reject each proposal. |
-| **Logs** | Scrollable event log of all agent activity. |
+The dashboard (`watcher dashboard`) shows a single commit-grouped tree view with all agent runs.
 
 Key bindings:
 
 | Key | Action |
 |-----|--------|
-| `Tab` | Cycle through tabs |
-| `1` / `2` / `3` | Jump to Dashboard / Review / Logs |
-| `q` / `Ctrl+C` | Quit |
+| `j` / `k` / arrows | Navigate runs |
+| `Enter` | Open detail overlay |
+| `/` | Filter by agent name, SHA, or `status:pending` |
+| `a` / `r` | Approve / reject a pending proposal |
+| `q` / `Ctrl+C` | Quit (or close overlay) |
 
 ## Architecture
 

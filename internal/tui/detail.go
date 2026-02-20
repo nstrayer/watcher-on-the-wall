@@ -1,8 +1,8 @@
 package tui
 
 import (
-	"fmt"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
@@ -118,7 +118,7 @@ func (d *DetailOverlay) setContent() {
 	}
 	if !run.EndedAt.IsZero() {
 		duration := run.EndedAt.Sub(run.StartedAt)
-		sb.WriteString(styleDetailHeader.Render("Duration: ") + fmt.Sprintf("%s", duration.Round(100*duration/100)) + "\n")
+		sb.WriteString(styleDetailHeader.Render("Duration: ") + duration.Round(time.Second).String() + "\n")
 	}
 
 	// Reasoning section.
