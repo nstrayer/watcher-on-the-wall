@@ -6,9 +6,9 @@ import (
 	"os"
 	"strings"
 
-	"github.com/nicholasstrayer/watcher-on-the-wall/internal/backend"
-	"github.com/nicholasstrayer/watcher-on-the-wall/internal/backend/claudecode"
-	"github.com/nicholasstrayer/watcher-on-the-wall/internal/config"
+	"github.com/nstrayer/watcher-on-the-wall/internal/backend"
+	"github.com/nstrayer/watcher-on-the-wall/internal/backend/claudecode"
+	"github.com/nstrayer/watcher-on-the-wall/internal/config"
 	"github.com/spf13/cobra"
 )
 

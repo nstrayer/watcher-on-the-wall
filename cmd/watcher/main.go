@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/nicholasstrayer/watcher-on-the-wall/internal/cli"
+	"github.com/nstrayer/watcher-on-the-wall/internal/cli"
 )
 
 func main() {

@@ -4,10 +4,10 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/nicholasstrayer/watcher-on-the-wall/internal/config"
-	"github.com/nicholasstrayer/watcher-on-the-wall/internal/daemon"
-	"github.com/nicholasstrayer/watcher-on-the-wall/internal/ipc"
-	"github.com/nicholasstrayer/watcher-on-the-wall/internal/tui"
+	"github.com/nstrayer/watcher-on-the-wall/internal/config"
+	"github.com/nstrayer/watcher-on-the-wall/internal/daemon"
+	"github.com/nstrayer/watcher-on-the-wall/internal/ipc"
+	"github.com/nstrayer/watcher-on-the-wall/internal/tui"
 	"github.com/spf13/cobra"
 )
 

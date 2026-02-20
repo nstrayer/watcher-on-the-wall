@@ -11,7 +11,7 @@ import (
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
 
-	"github.com/nicholasstrayer/watcher-on-the-wall/internal/config"
+	"github.com/nstrayer/watcher-on-the-wall/internal/config"
 )
 
 var initCmd = &cobra.Command{

@@ -8,7 +8,7 @@ import (
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
-	"github.com/nicholasstrayer/watcher-on-the-wall/internal/ipc"
+	"github.com/nstrayer/watcher-on-the-wall/internal/ipc"
 )
 
 // AgentStatus tracks the display state of a single agent.

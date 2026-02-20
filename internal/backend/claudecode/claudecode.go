@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nicholasstrayer/watcher-on-the-wall/internal/backend"
+	"github.com/nstrayer/watcher-on-the-wall/internal/backend"
 )
 
 // DefaultTimeout is the default timeout for a Claude Code invocation.

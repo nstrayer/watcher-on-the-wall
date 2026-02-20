@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/nicholasstrayer/watcher-on-the-wall/internal/daemon"
+	"github.com/nstrayer/watcher-on-the-wall/internal/daemon"
 	"github.com/spf13/cobra"
 )
 

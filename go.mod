@@ -1,4 +1,4 @@
-module github.com/nicholasstrayer/watcher-on-the-wall
+module github.com/nstrayer/watcher-on-the-wall
 
 go 1.24.3
 

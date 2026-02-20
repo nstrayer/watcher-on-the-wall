@@ -5,8 +5,8 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
-	"github.com/nicholasstrayer/watcher-on-the-wall/internal/ipc"
-	"github.com/nicholasstrayer/watcher-on-the-wall/internal/tui/views"
+	"github.com/nstrayer/watcher-on-the-wall/internal/ipc"
+	"github.com/nstrayer/watcher-on-the-wall/internal/tui/views"
 )
 
 // Tab identifies a TUI tab.

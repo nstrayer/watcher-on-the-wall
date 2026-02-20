@@ -7,11 +7,11 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/nicholasstrayer/watcher-on-the-wall/internal/backend"
-	"github.com/nicholasstrayer/watcher-on-the-wall/internal/config"
-	"github.com/nicholasstrayer/watcher-on-the-wall/internal/git"
-	"github.com/nicholasstrayer/watcher-on-the-wall/internal/permissions"
-	"github.com/nicholasstrayer/watcher-on-the-wall/internal/watcher"
+	"github.com/nstrayer/watcher-on-the-wall/internal/backend"
+	"github.com/nstrayer/watcher-on-the-wall/internal/config"
+	"github.com/nstrayer/watcher-on-the-wall/internal/git"
+	"github.com/nstrayer/watcher-on-the-wall/internal/permissions"
+	"github.com/nstrayer/watcher-on-the-wall/internal/watcher"
 	"golang.org/x/sync/errgroup"
 )
 

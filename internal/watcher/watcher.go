@@ -5,7 +5,7 @@ import (
 	"log"
 	"time"
 
-	"github.com/nicholasstrayer/watcher-on-the-wall/internal/git"
+	"github.com/nstrayer/watcher-on-the-wall/internal/git"
 )
 
 // DefaultPollInterval is the default interval between HEAD checks.
