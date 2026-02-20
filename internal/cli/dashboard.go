@@ -14,7 +14,7 @@ import (
 var dashboardCmd = &cobra.Command{
 	Use:   "dashboard",
 	Short: "Open the interactive terminal dashboard",
-	Long:  `Connects to the running daemon and opens a terminal UI with Dashboard, Review, and Logs tabs.`,
+	Long:  `Connects to the running daemon and opens a terminal UI showing commit-grouped agent runs.`,
 	RunE:  runDashboard,
 }
 
@@ -35,13 +35,10 @@ func runDashboard(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("daemon is not running -- start it with 'watcher start'")
 	}
 
-	// Load config to get agent names (best-effort; dashboard can run without it).
-	var agentNames []string
+	// Load config (best-effort; dashboard can run without it).
+	var bellOn bool
 	if cfg, err := config.Load(repoRoot, configPath); err == nil {
-		agentNames = make([]string, len(cfg.Agents))
-		for i, a := range cfg.Agents {
-			agentNames[i] = a.Name
-		}
+		bellOn = cfg.Bell
 	}
 
 	// Connect to the daemon over IPC.
@@ -51,5 +48,5 @@ func runDashboard(cmd *cobra.Command, args []string) error {
 	}
 	defer client.Close()
 
-	return tui.Run(client, agentNames)
+	return tui.Run(client, bellOn)
 }

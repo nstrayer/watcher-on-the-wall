@@ -1,24 +1,12 @@
 package tui
 
 import (
-	"fmt"
+	"strings"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
 	"github.com/nstrayer/watcher-on-the-wall/internal/ipc"
-	"github.com/nstrayer/watcher-on-the-wall/internal/tui/views"
 )
-
-// Tab identifies a TUI tab.
-type Tab int
-
-const (
-	TabDashboard Tab = iota
-	TabReview
-	TabLogs
-)
-
-var tabNames = []string{"Dashboard", "Review", "Logs"}
 
 // IPCMsg wraps an IPC message for the bubbletea event loop.
 type IPCMsg ipc.Message
@@ -26,26 +14,25 @@ type IPCMsg ipc.Message
 // Model is the top-level bubbletea model.
 type Model struct {
 	client    *ipc.Client
-	tab       Tab
-	dashboard views.DashboardView
-	review    views.ReviewView
-	logs      views.LogsView
+	tree      *Tree
+	treeView  TreeView
+	detail    DetailOverlay
+	filter    FilterState
+	statusBar StatusBar
+	bellOn    bool
+	action    *Action
 	width     int
 	height    int
-	err       error
 }
 
 // New creates a new TUI model connected to the daemon.
-func New(client *ipc.Client, agentNames []string) Model {
-	dash := views.NewDashboardView()
-	dash.SetAgents(agentNames)
-
+func New(client *ipc.Client, bellOn bool) Model {
 	return Model{
-		client:    client,
-		tab:       TabDashboard,
-		dashboard: dash,
-		review:    views.NewReviewView(),
-		logs:      views.NewLogsView(),
+		client:   client,
+		tree:     NewTree(),
+		treeView: NewTreeView(),
+		filter:   NewFilterState(),
+		bellOn:   bellOn,
 	}
 }
 
@@ -62,95 +49,57 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmds []tea.Cmd
 
 	switch msg := msg.(type) {
-	case tea.KeyMsg:
-		switch msg.String() {
-		case "ctrl+c":
-			return m, tea.Quit
-		}
-		if !m.isChildFiltering() {
-			switch msg.String() {
-			case "q":
-				return m, tea.Quit
-			case "tab":
-				m.tab = (m.tab + 1) % 3
-				return m, nil
-			case "1":
-				m.tab = TabDashboard
-				return m, nil
-			case "2":
-				m.tab = TabReview
-				return m, nil
-			case "3":
-				m.tab = TabLogs
-				return m, nil
-			}
-		}
-
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
-		contentHeight := m.height - 3 // tab bar
-		m.dashboard.SetSize(m.width, contentHeight)
-		m.review.SetSize(m.width, contentHeight)
-		m.logs.SetSize(m.width, contentHeight)
+		m.distributeSize()
+
+	case tea.KeyMsg:
+		// ctrl+c always quits.
+		if msg.String() == "ctrl+c" {
+			return m, tea.Quit
+		}
+
+		// Route keys by active mode.
+		if m.filter.Active {
+			changed, cmd := m.filter.Update(msg)
+			if cmd != nil {
+				cmds = append(cmds, cmd)
+			}
+			if changed {
+				m.treeView.Rebuild(m.tree, m.filter.Text)
+			}
+			return m, tea.Batch(cmds...)
+		}
+
+		if m.detail.visible {
+			action, cmd := m.detail.Update(msg)
+			if cmd != nil {
+				cmds = append(cmds, cmd)
+			}
+			if action != nil {
+				m.action = action
+			}
+		} else {
+			cmd := m.handleTreeKeys(msg)
+			if cmd != nil {
+				cmds = append(cmds, cmd)
+			}
+		}
 
 	case IPCMsg:
-		ipcMsg := ipc.Message(msg)
-		m.dashboard.HandleMessage(ipcMsg)
-
-		if ipcMsg.Type == ipc.MsgProposalReady {
-			if p, ok := ipcMsg.Payload.(ipc.ProposalReadyPayload); ok {
-				m.review.AddProposal(p)
-			}
+		cmd := m.handleIPC(ipc.Message(msg))
+		if cmd != nil {
+			cmds = append(cmds, cmd)
 		}
-
-		// Populate from history response.
-		if ipcMsg.Type == ipc.MsgHistoryResponse {
-			if h, ok := ipcMsg.Payload.(ipc.HistoryResponsePayload); ok {
-				for _, p := range h.Proposals {
-					m.review.AddProposal(ipc.ProposalReadyPayload{
-						ID:        p.ID,
-						AgentName: p.AgentName,
-						CommitSHA: p.CommitSHA,
-						Reasoning: p.Reasoning,
-						Diff:      p.Diff,
-						CreatedAt: p.CreatedAt,
-					})
-				}
-				for _, r := range h.Runs {
-					m.logs.AddEntry(r.AgentName, fmt.Sprintf("[%s] %s", r.Status, r.Reasoning))
-				}
-			}
-		}
-
-		// Add to logs (skip history responses to avoid duplication).
-		if ipcMsg.Type != ipc.MsgHistoryResponse {
-			m.logs.AddEntry(payloadAgentName(ipcMsg), fmt.Sprintf("[%s] %s", ipcMsg.Type, payloadSummary(ipcMsg)))
-		}
-
-		// Continue listening.
-		cmds = append(cmds, listenForIPC(m.client))
 	}
 
-	// Route to active tab.
-	switch m.tab {
-	case TabDashboard:
-		var cmd tea.Cmd
-		m.dashboard, cmd = m.dashboard.Update(msg)
-		cmds = append(cmds, cmd)
-	case TabReview:
-		var cmd tea.Cmd
-		m.review, cmd = m.review.Update(msg)
-		cmds = append(cmds, cmd)
-
-		// Check for review actions.
-		if action := m.review.ConsumeAction(); action != nil {
-			cmds = append(cmds, sendReviewAction(m.client, action))
-		}
-	case TabLogs:
-		var cmd tea.Cmd
-		m.logs, cmd = m.logs.Update(msg)
-		cmds = append(cmds, cmd)
+	// If an action was produced, send it to the daemon.
+	if m.action != nil {
+		cmds = append(cmds, sendAction(m.client, m.action))
+		m.tree.RemoveProposal(m.action.ProposalID)
+		m.action = nil
+		m.refreshAfterData()
 	}
 
 	return m, tea.Batch(cmds...)
@@ -158,60 +107,162 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 // View implements tea.Model.
 func (m Model) View() string {
-	tabBar := renderTabBar(m.tab, m.width, m.review.PendingCount())
-
-	var content string
-	switch m.tab {
-	case TabDashboard:
-		content = m.dashboard.View()
-	case TabReview:
-		content = m.review.View()
-	case TabLogs:
-		content = m.logs.View()
+	if m.detail.visible {
+		return m.detail.View() + "\n" + m.statusBar.View()
 	}
 
-	return tabBar + "\n" + content
+	var sections []string
+	if m.filter.Active {
+		sections = append(sections, m.filter.View())
+	}
+	sections = append(sections, m.treeView.View())
+	sections = append(sections, m.statusBar.View())
+	return strings.Join(sections, "\n")
 }
 
-func renderTabBar(active Tab, width, pendingReviews int) string {
-	activeStyle := lipgloss.NewStyle().
-		Bold(true).
-		Foreground(lipgloss.Color("15")).
-		Background(lipgloss.Color("4")).
-		Padding(0, 2)
+func (m *Model) distributeSize() {
+	m.statusBar.SetWidth(m.width)
 
-	inactiveStyle := lipgloss.NewStyle().
-		Foreground(lipgloss.Color("8")).
-		Padding(0, 2)
+	// Content height = total - 1 (status bar) - 1 if filter active.
+	contentHeight := m.height - 1
+	if m.filter.Active {
+		contentHeight--
+	}
+	if contentHeight < 0 {
+		contentHeight = 0
+	}
 
-	var tabs []string
-	for i, name := range tabNames {
-		label := fmt.Sprintf("%d %s", i+1, name)
-		if Tab(i) == TabReview && pendingReviews > 0 {
-			label = fmt.Sprintf("%d %s (%d)", i+1, name, pendingReviews)
+	m.treeView.SetSize(m.width, contentHeight)
+	m.detail.SetSize(m.width, contentHeight)
+}
+
+func (m *Model) handleTreeKeys(msg tea.KeyMsg) tea.Cmd {
+	switch msg.String() {
+	case "q":
+		return tea.Quit
+	case "/":
+		m.filter.Activate()
+		m.distributeSize()
+		return nil
+	case "enter":
+		if run := m.treeView.CursorRun(); run != nil {
+			m.detail.Show(run)
 		}
-		if Tab(i) == active {
-			tabs = append(tabs, activeStyle.Render(label))
+		return nil
+	case "a":
+		if run := m.treeView.CursorRun(); run != nil && run.ProposalID != "" {
+			m.action = &Action{Type: ActionApprove, ProposalID: run.ProposalID}
+		}
+		return nil
+	case "r":
+		if run := m.treeView.CursorRun(); run != nil && run.ProposalID != "" {
+			m.action = &Action{Type: ActionReject, ProposalID: run.ProposalID}
+		}
+		return nil
+	case "up", "k":
+		m.treeView.MoveUp()
+		return nil
+	case "down", "j":
+		m.treeView.MoveDown()
+		return nil
+	case "pgup":
+		m.treeView.PageUp()
+		return nil
+	case "pgdown":
+		m.treeView.PageDown()
+		return nil
+	}
+	return nil
+}
+
+func (m *Model) handleIPC(msg ipc.Message) tea.Cmd {
+	var cmds []tea.Cmd
+	gotProposal := false
+
+	switch msg.Type {
+	case ipc.MsgCommitDetected:
+		if p, ok := msg.Payload.(ipc.CommitDetectedPayload); ok {
+			m.tree.AddCommit(p.CommitSHA, p.Branch, p.DetectedAt)
+		}
+
+	case ipc.MsgAgentStarted:
+		if p, ok := msg.Payload.(ipc.AgentStartedPayload); ok {
+			m.tree.EnsureCommit(p.CommitSHA)
+			m.tree.AddOrUpdateRun(p.CommitSHA, p.AgentName, StatusRunning,
+				"", "", p.StartedAt, time.Time{})
+		}
+
+	case ipc.MsgAgentCompleted:
+		if p, ok := msg.Payload.(ipc.AgentCompletedPayload); ok {
+			status := StatusCompleted
+			errMsg := ""
+			if !p.Success {
+				status = StatusError
+				errMsg = p.Error
+			}
+			m.tree.AddOrUpdateRun(p.CommitSHA, p.AgentName, status,
+				p.Reasoning, errMsg, time.Time{}, p.EndedAt)
+		}
+
+	case ipc.MsgProposalReady:
+		if p, ok := msg.Payload.(ipc.ProposalReadyPayload); ok {
+			m.tree.SetProposal(p.CommitSHA, p.AgentName, p.ID, p.Diff, p.Reasoning)
+			gotProposal = true
+		}
+
+	case ipc.MsgReportReady:
+		if p, ok := msg.Payload.(ipc.ReportReadyPayload); ok {
+			m.tree.AddOrUpdateRun(p.CommitSHA, p.AgentName, StatusCompleted,
+				p.Reasoning, "", time.Time{}, p.CreatedAt)
+		}
+
+	case ipc.MsgHistoryResponse:
+		if h, ok := msg.Payload.(ipc.HistoryResponsePayload); ok {
+			m.handleHistory(h)
+		}
+	}
+
+	m.refreshAfterData()
+
+	// Bell on new proposal.
+	if gotProposal && m.bellOn {
+		cmds = append(cmds, func() tea.Msg {
+			return tea.Println("\a")
+		})
+	}
+
+	// Continue listening.
+	cmds = append(cmds, listenForIPC(m.client))
+	return tea.Batch(cmds...)
+}
+
+func (m *Model) handleHistory(h ipc.HistoryResponsePayload) {
+	for _, r := range h.Runs {
+		status := StatusCompleted
+		errMsg := ""
+		switch r.Status {
+		case "running":
+			status = StatusRunning
+		case "error", "failed":
+			status = StatusError
+			errMsg = r.Error
+		}
+		m.tree.AddOrUpdateRun(r.CommitSHA, r.AgentName, status,
+			r.Reasoning, errMsg, r.StartedAt, r.EndedAt)
+	}
+	for _, p := range h.Proposals {
+		if p.Status == "pending" {
+			m.tree.SetProposal(p.CommitSHA, p.AgentName, p.ID, p.Diff, p.Reasoning)
 		} else {
-			tabs = append(tabs, inactiveStyle.Render(label))
+			m.tree.AddOrUpdateRun(p.CommitSHA, p.AgentName, StatusCompleted,
+				p.Reasoning, "", p.CreatedAt, time.Time{})
 		}
 	}
-
-	return lipgloss.JoinHorizontal(lipgloss.Top, tabs...)
 }
 
-// isChildFiltering returns true when the active tab's list is in filtering mode.
-// Used to suppress tab-switch and quit keys so they reach the filter input.
-func (m Model) isChildFiltering() bool {
-	switch m.tab {
-	case TabDashboard:
-		return m.dashboard.IsFiltering()
-	case TabReview:
-		return m.review.IsFiltering()
-	case TabLogs:
-		return m.logs.IsFiltering()
-	}
-	return false
+func (m *Model) refreshAfterData() {
+	m.statusBar.Update(m.tree)
+	m.treeView.Rebuild(m.tree, m.filter.Text)
 }
 
 // requestHistory sends a history request to the daemon on connect.
@@ -233,17 +284,17 @@ func listenForIPC(client *ipc.Client) tea.Cmd {
 	}
 }
 
-// sendReviewAction sends an approve/reject to the daemon.
-func sendReviewAction(client *ipc.Client, action *views.ReviewResult) tea.Cmd {
+// sendAction sends an approve/reject to the daemon.
+func sendAction(client *ipc.Client, action *Action) tea.Cmd {
 	return func() tea.Msg {
 		var msgType ipc.MessageType
-		switch action.Action {
-		case views.ReviewApprove:
+		switch action.Type {
+		case ActionApprove:
 			msgType = ipc.MsgApproveProposal
-		case views.ReviewReject:
+		case ActionReject:
 			msgType = ipc.MsgRejectProposal
 		default:
-			return nil // skip = no-op for now
+			return nil
 		}
 
 		client.Send(ipc.Message{
@@ -256,47 +307,9 @@ func sendReviewAction(client *ipc.Client, action *views.ReviewResult) tea.Cmd {
 	}
 }
 
-func payloadAgentName(msg ipc.Message) string {
-	switch p := msg.Payload.(type) {
-	case ipc.CommitDetectedPayload:
-		return "watcher"
-	case ipc.AgentStartedPayload:
-		return p.AgentName
-	case ipc.AgentCompletedPayload:
-		return p.AgentName
-	case ipc.ProposalReadyPayload:
-		return p.AgentName
-	case ipc.ReportReadyPayload:
-		return p.AgentName
-	default:
-		return "system"
-	}
-}
-
-func payloadSummary(msg ipc.Message) string {
-	switch p := msg.Payload.(type) {
-	case ipc.CommitDetectedPayload:
-		sha := p.CommitSHA
-		if len(sha) > 8 {
-			sha = sha[:8]
-		}
-		return "commit " + sha + " on " + p.Branch
-	case ipc.AgentStartedPayload:
-		return "started on " + p.CommitSHA
-	case ipc.AgentCompletedPayload:
-		return p.Reasoning
-	case ipc.ProposalReadyPayload:
-		return p.Reasoning
-	case ipc.ReportReadyPayload:
-		return p.Reasoning
-	default:
-		return ""
-	}
-}
-
 // Run starts the TUI application.
-func Run(client *ipc.Client, agentNames []string) error {
-	model := New(client, agentNames)
+func Run(client *ipc.Client, bellOn bool) error {
+	model := New(client, bellOn)
 	p := tea.NewProgram(model, tea.WithAltScreen())
 	_, err := p.Run()
 	return err

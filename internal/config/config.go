@@ -78,6 +78,7 @@ type Agent struct {
 // Config is the top-level watcher configuration.
 type Config struct {
 	Agents []Agent `yaml:"agents"`
+	Bell   bool    `yaml:"bell"`
 }
 
 // Load reads and parses the watcher config from the given path.
