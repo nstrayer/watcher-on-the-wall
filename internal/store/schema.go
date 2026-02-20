@@ -64,6 +64,10 @@ func migrate(db *sql.DB) error {
 		return fmt.Errorf("reading schema version: %w", err)
 	}
 
+	if current > schemaVersion {
+		return fmt.Errorf("database schema version %d is newer than supported version %d (binary downgrade?)", current, schemaVersion)
+	}
+
 	for v := current + 1; v <= schemaVersion; v++ {
 		ddl, ok := migrations[v]
 		if !ok {

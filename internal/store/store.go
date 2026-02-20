@@ -42,7 +42,7 @@ type Store struct {
 // Open creates or opens the SQLite database at dbPath, runs migrations,
 // and enables WAL mode.
 func Open(dbPath string) (*Store, error) {
-	db, err := sql.Open("sqlite", dbPath+"?_pragma=journal_mode(wal)&_pragma=busy_timeout(5000)")
+	db, err := sql.Open("sqlite", dbPath+"?_pragma=journal_mode(wal)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)")
 	if err != nil {
 		return nil, fmt.Errorf("opening database: %w", err)
 	}
@@ -133,9 +133,16 @@ func (s *Store) ListAgentRuns(ctx context.Context, limit int) ([]AgentRun, error
 			&r.Reasoning, &r.Error, &startedAt, &endedAt); err != nil {
 			return nil, fmt.Errorf("scanning agent run: %w", err)
 		}
-		r.StartedAt, _ = time.Parse(time.RFC3339, startedAt)
+		t, err := time.Parse(time.RFC3339, startedAt)
+		if err != nil {
+			return nil, fmt.Errorf("parsing started_at for run %d: %w", r.ID, err)
+		}
+		r.StartedAt = t
 		if endedAt.Valid {
-			t, _ := time.Parse(time.RFC3339, endedAt.String)
+			t, err := time.Parse(time.RFC3339, endedAt.String)
+			if err != nil {
+				return nil, fmt.Errorf("parsing ended_at for run %d: %w", r.ID, err)
+			}
 			r.EndedAt = &t
 		}
 		runs = append(runs, r)
@@ -184,8 +191,16 @@ func (s *Store) GetProposal(ctx context.Context, id string) (*Proposal, error) {
 	if err != nil {
 		return nil, fmt.Errorf("getting proposal: %w", err)
 	}
-	p.CreatedAt, _ = time.Parse(time.RFC3339, createdAt)
-	p.UpdatedAt, _ = time.Parse(time.RFC3339, updatedAt)
+	ct, err := time.Parse(time.RFC3339, createdAt)
+	if err != nil {
+		return nil, fmt.Errorf("parsing created_at for proposal %s: %w", p.ID, err)
+	}
+	p.CreatedAt = ct
+	ut, err := time.Parse(time.RFC3339, updatedAt)
+	if err != nil {
+		return nil, fmt.Errorf("parsing updated_at for proposal %s: %w", p.ID, err)
+	}
+	p.UpdatedAt = ut
 	return &p, nil
 }
 
@@ -207,8 +222,16 @@ func (s *Store) ListPendingProposals(ctx context.Context) ([]Proposal, error) {
 			&createdAt, &updatedAt); err != nil {
 			return nil, fmt.Errorf("scanning proposal: %w", err)
 		}
-		p.CreatedAt, _ = time.Parse(time.RFC3339, createdAt)
-		p.UpdatedAt, _ = time.Parse(time.RFC3339, updatedAt)
+		t, err := time.Parse(time.RFC3339, createdAt)
+		if err != nil {
+			return nil, fmt.Errorf("parsing created_at for proposal %s: %w", p.ID, err)
+		}
+		p.CreatedAt = t
+		t, err = time.Parse(time.RFC3339, updatedAt)
+		if err != nil {
+			return nil, fmt.Errorf("parsing updated_at for proposal %s: %w", p.ID, err)
+		}
+		p.UpdatedAt = t
 		proposals = append(proposals, p)
 	}
 	return proposals, rows.Err()

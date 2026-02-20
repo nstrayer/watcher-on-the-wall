@@ -175,6 +175,11 @@ func (s *proposalStore) Restore(id, agentName, reasoning, diff string) {
 		Agent:  config.Agent{Name: agentName},
 		Result: &backend.Result{Reasoning: reasoning},
 	}
+	// Keep counter above any restored numeric ID to avoid collisions.
+	var n int
+	if _, err := fmt.Sscanf(id, "proposal-%d", &n); err == nil && n > s.counter {
+		s.counter = n
+	}
 }
 
 func (s *proposalStore) Get(id string) (pendingProposal, bool) {
@@ -234,7 +239,7 @@ func (h *ipcResultHandler) HandleAgentStart(agent config.Agent, commitSHA string
 	return runID
 }
 
-func (h *ipcResultHandler) HandleAgentEnd(runID int64, agent config.Agent, result *backend.Result, runErr error) {
+func (h *ipcResultHandler) HandleAgentEnd(runID int64, agent config.Agent, commitSHA string, result *backend.Result, runErr error) {
 	now := time.Now()
 	status := "completed"
 	var reasoning, errMsg string
@@ -258,7 +263,7 @@ func (h *ipcResultHandler) HandleAgentEnd(runID int64, agent config.Agent, resul
 		Type: ipc.MsgAgentCompleted,
 		Payload: ipc.AgentCompletedPayload{
 			AgentName: agent.Name,
-			CommitSHA: "",
+			CommitSHA: commitSHA,
 			Reasoning: reasoning,
 			Success:   status == "completed",
 			Error:     errMsg,
@@ -430,7 +435,7 @@ func handleIPCMessage(msg ipc.Message, server *ipc.Server, d *daemon.Daemon, cfg
 				log.Printf("approve: staging files: %v", err)
 				return
 			}
-			commitMsg := fmt.Sprintf("[watcher][%s] %s", proposal.Agent.Name, proposal.Result.Reasoning)
+			commitMsg := orchestrator.WatcherCommitMessage(proposal.Agent.Name, proposal.Result.Reasoning)
 			if _, err := repo.CommitChanges(commitMsg); err != nil {
 				log.Printf("approve: commit failed: %v", err)
 				return
