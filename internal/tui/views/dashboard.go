@@ -47,7 +47,6 @@ type DashboardView struct {
 	height        int
 	runningAgents int
 	queuedCommits []string
-	activeCommits map[string]int // SHA -> number of running agents
 }
 
 // NewDashboardView creates a new dashboard.
@@ -61,8 +60,7 @@ func NewDashboardView() DashboardView {
 	l.SetShowHelp(false)
 
 	return DashboardView{
-		list:          l,
-		activeCommits: make(map[string]int),
+		list: l,
 	}
 }
 
@@ -96,7 +94,6 @@ func (d *DashboardView) HandleMessage(msg ipc.Message) {
 	case ipc.MsgAgentStarted:
 		if p, ok := msg.Payload.(ipc.AgentStartedPayload); ok {
 			d.runningAgents++
-			d.activeCommits[p.CommitSHA]++
 			d.removeQueued(p.CommitSHA)
 			d.setAgentStatus(p.AgentName, "running", "", p.CommitSHA)
 		}
@@ -105,12 +102,6 @@ func (d *DashboardView) HandleMessage(msg ipc.Message) {
 			d.runningAgents--
 			if d.runningAgents < 0 {
 				d.runningAgents = 0
-			}
-			if p.CommitSHA != "" {
-				d.activeCommits[p.CommitSHA]--
-				if d.activeCommits[p.CommitSHA] <= 0 {
-					delete(d.activeCommits, p.CommitSHA)
-				}
 			}
 			status := "completed"
 			if !p.Success {
@@ -132,7 +123,9 @@ func (d *DashboardView) HandleMessage(msg ipc.Message) {
 func (d *DashboardView) removeQueued(sha string) {
 	for i, s := range d.queuedCommits {
 		if s == sha {
-			d.queuedCommits = append(d.queuedCommits[:i], d.queuedCommits[i+1:]...)
+			// Remove this SHA and all older entries before it -- they were
+			// consumed by the same debounce batch.
+			d.queuedCommits = d.queuedCommits[i+1:]
 			return
 		}
 	}
