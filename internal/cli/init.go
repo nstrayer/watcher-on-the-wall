@@ -1,13 +1,13 @@
 package cli
 
 import (
-	"bufio"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 
+	"github.com/charmbracelet/huh"
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
 
@@ -76,6 +76,17 @@ brief pointer so future sessions know where to find these notes.`,
 	},
 }
 
+// presetOrder defines a stable display order for agent selection.
+var presetOrder = []string{"docs-sync", "changelog", "security-review", "claude-notes"}
+
+// presetLabels maps preset keys to human-readable descriptions.
+var presetLabels = map[string]string{
+	"docs-sync":       "Docs sync     - Keep documentation up to date with code changes",
+	"changelog":       "Changelog     - Automatically maintain CHANGELOG.md",
+	"security-review": "Security      - Review diffs for common security issues",
+	"claude-notes":    "Claude notes  - Maintain agent-readable notes about the codebase",
+}
+
 func runInit(cmd *cobra.Command, args []string) error {
 	repoRoot, err := os.Getwd()
 	if err != nil {
@@ -84,9 +95,18 @@ func runInit(cmd *cobra.Command, args []string) error {
 
 	cfgPath := filepath.Join(repoRoot, config.DefaultConfigPath)
 	if _, err := os.Stat(cfgPath); err == nil {
-		fmt.Printf("Config already exists at %s\n", cfgPath)
-		fmt.Print("Overwrite? [y/N] ")
-		if !confirmYes() {
+		var overwrite bool
+		form := huh.NewForm(huh.NewGroup(
+			huh.NewConfirm().
+				Title(fmt.Sprintf("Config already exists at %s. Overwrite?", cfgPath)).
+				Affirmative("Yes").
+				Negative("No").
+				Value(&overwrite),
+		))
+		if err := form.Run(); err != nil {
+			return err
+		}
+		if !overwrite {
 			fmt.Println("Aborted.")
 			return nil
 		}
@@ -101,50 +121,46 @@ func runInit(cmd *cobra.Command, args []string) error {
 	} else {
 		fmt.Println("found.")
 	}
+	fmt.Println()
 
-	fmt.Println()
-	fmt.Println("What would you like to watch for?")
-	fmt.Println()
-	fmt.Println("  1. Docs sync     - Keep documentation up to date with code changes")
-	fmt.Println("  2. Changelog     - Automatically maintain CHANGELOG.md")
-	fmt.Println("  3. Security      - Review diffs for common security issues")
-	fmt.Println("  4. Claude notes  - Maintain agent-readable notes about the codebase")
-	fmt.Println("  5. All of above  - Enable all preset agents")
-	fmt.Println("  6. Custom        - Define your own agent")
-	fmt.Println()
-	fmt.Print("Enter choices (comma-separated, e.g. 1,3): ")
+	// Build multi-select options for preset agents.
+	var selectedPresets []string
+	options := make([]huh.Option[string], len(presetOrder))
+	for i, key := range presetOrder {
+		options[i] = huh.NewOption(presetLabels[key], key)
+	}
 
-	reader := bufio.NewReader(os.Stdin)
-	input, _ := reader.ReadString('\n')
-	input = strings.TrimSpace(input)
+	var addCustom bool
+	form := huh.NewForm(
+		huh.NewGroup(
+			huh.NewMultiSelect[string]().
+				Title("Select agents to enable").
+				Options(options...).
+				Value(&selectedPresets),
+		),
+		huh.NewGroup(
+			huh.NewConfirm().
+				Title("Define a custom agent?").
+				Affirmative("Yes").
+				Negative("No").
+				Value(&addCustom),
+		),
+	)
+	if err := form.Run(); err != nil {
+		return err
+	}
 
 	var agents []config.Agent
-	choices := strings.Split(input, ",")
+	for _, key := range selectedPresets {
+		agents = append(agents, presets[key])
+	}
 
-	for _, choice := range choices {
-		choice = strings.TrimSpace(choice)
-		switch choice {
-		case "1":
-			agents = append(agents, presets["docs-sync"])
-		case "2":
-			agents = append(agents, presets["changelog"])
-		case "3":
-			agents = append(agents, presets["security-review"])
-		case "4":
-			agents = append(agents, presets["claude-notes"])
-		case "5":
-			for _, p := range presets {
-				agents = append(agents, p)
-			}
-		case "6":
-			agent, err := promptCustomAgent(reader)
-			if err != nil {
-				return err
-			}
-			agents = append(agents, agent)
-		default:
-			fmt.Printf("Unknown choice: %q\n", choice)
+	if addCustom {
+		agent, err := promptCustomAgent()
+		if err != nil {
+			return err
 		}
+		agents = append(agents, agent)
 	}
 
 	if len(agents) == 0 {
@@ -152,7 +168,7 @@ func runInit(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 
-	// Deduplicate agents by name (e.g. choosing "4,1" would duplicate docs-sync).
+	// Deduplicate agents by name.
 	agents = deduplicateAgents(agents)
 
 	// Apply default throttle.
@@ -185,37 +201,69 @@ func runInit(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-func promptCustomAgent(reader *bufio.Reader) (config.Agent, error) {
-	fmt.Print("\nAgent name: ")
-	name, _ := reader.ReadString('\n')
-	name = strings.TrimSpace(name)
+func promptCustomAgent() (config.Agent, error) {
+	var (
+		name         string
+		prompt       string
+		editPatterns string
+		commitPolicy string
+	)
 
-	fmt.Print("Prompt (what should this agent do?): ")
-	prompt, _ := reader.ReadString('\n')
-	prompt = strings.TrimSpace(prompt)
+	form := huh.NewForm(
+		huh.NewGroup(
+			huh.NewInput().
+				Title("Agent name").
+				Value(&name).
+				Validate(func(s string) error {
+					if strings.TrimSpace(s) == "" {
+						return fmt.Errorf("name is required")
+					}
+					return nil
+				}),
+			huh.NewText().
+				Title("Prompt (what should this agent do?)").
+				Value(&prompt).
+				Validate(func(s string) error {
+					if strings.TrimSpace(s) == "" {
+						return fmt.Errorf("prompt is required")
+					}
+					return nil
+				}),
+			huh.NewInput().
+				Title("Can-edit patterns (comma-separated globs, empty for read-only)").
+				Value(&editPatterns),
+		),
+		huh.NewGroup(
+			huh.NewSelect[string]().
+				Title("Commit policy").
+				Options(
+					huh.NewOption("Prompt before committing", "prompt"),
+					huh.NewOption("Auto-commit", "true"),
+					huh.NewOption("No commits (report only)", "false"),
+				).
+				Value(&commitPolicy),
+		).WithHideFunc(func() bool {
+			return strings.TrimSpace(editPatterns) == ""
+		}),
+	)
 
-	fmt.Print("Can edit patterns (comma-separated globs, empty for read-only): ")
-	editInput, _ := reader.ReadString('\n')
-	canEdit := splitAndTrim(editInput)
+	if err := form.Run(); err != nil {
+		return config.Agent{}, err
+	}
 
-	commitPolicy := config.CommitPolicyFalse
+	canEdit := splitAndTrim(editPatterns)
+
+	policy := config.CommitPolicyFalse
 	if len(canEdit) > 0 {
-		fmt.Print("Can commit? (false/prompt/true) [prompt]: ")
-		policyInput, _ := reader.ReadString('\n')
-		policyInput = strings.TrimSpace(policyInput)
-		if policyInput != "" {
-			commitPolicy = config.CommitPolicy(policyInput)
-		} else {
-			commitPolicy = config.CommitPolicyPrompt
-		}
+		policy = config.CommitPolicy(commitPolicy)
 	}
 
 	return config.Agent{
-		Name:      name,
-		Prompt:    prompt,
+		Name:      strings.TrimSpace(name),
+		Prompt:    strings.TrimSpace(prompt),
 		Backend:   "claude-code",
 		CanEdit:   canEdit,
-		CanCommit: commitPolicy,
+		CanCommit: policy,
 	}, nil
 }
 
@@ -246,8 +294,18 @@ func offerGitignore(repoRoot string) error {
 		}
 	}
 
-	fmt.Printf("Add %s to .gitignore? [Y/n] ", entry)
-	if !confirmYesDefault() {
+	addEntry := true
+	form := huh.NewForm(huh.NewGroup(
+		huh.NewConfirm().
+			Title(fmt.Sprintf("Add %s to .gitignore?", entry)).
+			Affirmative("Yes").
+			Negative("No").
+			Value(&addEntry),
+	))
+	if err := form.Run(); err != nil {
+		return err
+	}
+	if !addEntry {
 		return nil
 	}
 
@@ -276,24 +334,9 @@ func offerGitignore(repoRoot string) error {
 	return nil
 }
 
-// confirmYesDefault is like confirmYes but defaults to yes on empty input.
-func confirmYesDefault() bool {
-	reader := bufio.NewReader(os.Stdin)
-	input, _ := reader.ReadString('\n')
-	input = strings.TrimSpace(strings.ToLower(input))
-	return input == "" || input == "y" || input == "yes"
-}
-
 func checkClaude() error {
 	cmd := exec.Command("claude", "--version")
 	return cmd.Run()
-}
-
-func confirmYes() bool {
-	reader := bufio.NewReader(os.Stdin)
-	input, _ := reader.ReadString('\n')
-	input = strings.TrimSpace(strings.ToLower(input))
-	return input == "y" || input == "yes"
 }
 
 func deduplicateAgents(agents []config.Agent) []config.Agent {
