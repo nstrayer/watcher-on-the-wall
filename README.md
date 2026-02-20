@@ -47,7 +47,14 @@ watcher dashboard      # open the terminal UI
 
 ## Usage on another repo
 
-`watcher` works from any git repository. Just `cd` into the repo and run the commands above.
+`watcher` works from any git repository. If the binary is on your `$PATH` (via the download, `go install`, or `sudo mv` steps above), just `cd` into any repo and run the commands directly. Otherwise, use the full path to the binary:
+
+```bash
+cd /path/to/your-project
+/path/to/watcher init
+/path/to/watcher start
+/path/to/watcher dashboard
+```
 
 ## Commands
 
