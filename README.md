@@ -32,9 +32,13 @@ Requires Go 1.24+.
 ```bash
 git clone https://github.com/nstrayer/watcher-on-the-wall.git
 cd watcher-on-the-wall
-go build -o watcher ./cmd/watcher
-# optionally, move the binary onto your PATH:
-sudo mv watcher /usr/local/bin/
+./install.sh
+```
+
+This builds the binary and installs it to `/usr/local/bin`. Set `INSTALL_DIR` to change the destination:
+
+```bash
+INSTALL_DIR=~/.local/bin ./install.sh
 ```
 
 ## Quick start
