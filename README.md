@@ -10,11 +10,11 @@ A CLI tool that runs LLM agents automatically on each git commit. It watches a r
 
 ### Download a binary
 
-Grab the latest release from the [GitHub Releases](https://github.com/nicholasstrayer/watcher-on-the-wall/releases) page:
+Grab the latest release from the [GitHub Releases](https://github.com/nstrayer/watcher-on-the-wall/releases) page:
 
 ```bash
 # Example for macOS (Apple Silicon)
-curl -Lo watcher.tar.gz https://github.com/nicholasstrayer/watcher-on-the-wall/releases/latest/download/watcher_darwin_arm64.tar.gz
+curl -Lo watcher.tar.gz https://github.com/nstrayer/watcher-on-the-wall/releases/latest/download/watcher_darwin_arm64.tar.gz
 tar xzf watcher.tar.gz
 sudo mv watcher /usr/local/bin/
 ```
@@ -22,7 +22,7 @@ sudo mv watcher /usr/local/bin/
 ### `go install`
 
 ```bash
-go install github.com/nicholasstrayer/watcher-on-the-wall/cmd/watcher@latest
+go install github.com/nstrayer/watcher-on-the-wall/cmd/watcher@latest
 ```
 
 ### Build from source
@@ -30,9 +30,11 @@ go install github.com/nicholasstrayer/watcher-on-the-wall/cmd/watcher@latest
 Requires Go 1.24+.
 
 ```bash
-git clone https://github.com/nicholasstrayer/watcher-on-the-wall.git
+git clone https://github.com/nstrayer/watcher-on-the-wall.git
 cd watcher-on-the-wall
 go build -o watcher ./cmd/watcher
+# optionally, move the binary onto your PATH:
+sudo mv watcher /usr/local/bin/
 ```
 
 ## Quick start
