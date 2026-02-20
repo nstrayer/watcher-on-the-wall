@@ -151,6 +151,12 @@ func runInit(cmd *cobra.Command, args []string) error {
 	}
 
 	fmt.Printf("\nConfig written to %s\n", cfgPath)
+
+	// Offer to add .watcher/ to .gitignore.
+	if err := offerGitignore(repoRoot); err != nil {
+		fmt.Printf("Warning: could not update .gitignore: %v\n", err)
+	}
+
 	fmt.Println("Run 'watcher start' to begin watching, or 'watcher scan' for a one-time analysis.")
 	return nil
 }
@@ -201,6 +207,57 @@ func writeConfig(path string, cfg *config.Config) error {
 	}
 
 	return os.WriteFile(path, data, 0o644)
+}
+
+func offerGitignore(repoRoot string) error {
+	gitignorePath := filepath.Join(repoRoot, ".gitignore")
+	entry := ".watcher/"
+
+	// Check if .watcher/ is already in .gitignore.
+	if data, err := os.ReadFile(gitignorePath); err == nil {
+		for _, line := range strings.Split(string(data), "\n") {
+			if strings.TrimSpace(line) == entry {
+				return nil // already present
+			}
+		}
+	}
+
+	fmt.Printf("Add %s to .gitignore? [Y/n] ", entry)
+	if !confirmYesDefault() {
+		return nil
+	}
+
+	f, err := os.OpenFile(gitignorePath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+
+	// If the file exists and doesn't end with a newline, add one first.
+	if info, _ := f.Stat(); info.Size() > 0 {
+		// Re-read last byte to check for trailing newline.
+		data, _ := os.ReadFile(gitignorePath)
+		if len(data) > 0 && data[len(data)-1] != '\n' {
+			if _, err := f.WriteString("\n"); err != nil {
+				return err
+			}
+		}
+	}
+
+	if _, err := f.WriteString(entry + "\n"); err != nil {
+		return err
+	}
+
+	fmt.Printf("Added %s to .gitignore\n", entry)
+	return nil
+}
+
+// confirmYesDefault is like confirmYes but defaults to yes on empty input.
+func confirmYesDefault() bool {
+	reader := bufio.NewReader(os.Stdin)
+	input, _ := reader.ReadString('\n')
+	input = strings.TrimSpace(strings.ToLower(input))
+	return input == "" || input == "y" || input == "yes"
 }
 
 func checkClaude() error {
