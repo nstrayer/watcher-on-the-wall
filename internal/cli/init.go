@@ -71,7 +71,7 @@ self-explanatory.
 If CLAUDE.md does not already mention thoughts/agent-notes/, add a
 brief pointer so future sessions know where to find these notes.`,
 		Backend:   "claude-code",
-		CanEdit:   []string{"thoughts/**", "CLAUDE.md"},
+		CanEdit:   []string{"thoughts/agent-notes/**", "CLAUDE.md"},
 		CanCommit: config.CommitPolicyTrue,
 	},
 }
@@ -209,31 +209,37 @@ func promptCustomAgent() (config.Agent, error) {
 		commitPolicy string
 	)
 
-	form := huh.NewForm(
-		huh.NewGroup(
-			huh.NewInput().
-				Title("Agent name").
-				Value(&name).
-				Validate(func(s string) error {
-					if strings.TrimSpace(s) == "" {
-						return fmt.Errorf("name is required")
-					}
-					return nil
-				}),
-			huh.NewText().
-				Title("Prompt (what should this agent do?)").
-				Value(&prompt).
-				Validate(func(s string) error {
-					if strings.TrimSpace(s) == "" {
-						return fmt.Errorf("prompt is required")
-					}
-					return nil
-				}),
-			huh.NewInput().
-				Title("Can-edit patterns (comma-separated globs, empty for read-only)").
-				Value(&editPatterns),
-		),
-		huh.NewGroup(
+	form := huh.NewForm(huh.NewGroup(
+		huh.NewInput().
+			Title("Agent name").
+			Value(&name).
+			Validate(func(s string) error {
+				if strings.TrimSpace(s) == "" {
+					return fmt.Errorf("name is required")
+				}
+				return nil
+			}),
+		huh.NewText().
+			Title("Prompt (what should this agent do?)").
+			Value(&prompt).
+			Validate(func(s string) error {
+				if strings.TrimSpace(s) == "" {
+					return fmt.Errorf("prompt is required")
+				}
+				return nil
+			}),
+		huh.NewInput().
+			Title("Can-edit patterns (comma-separated globs, empty for read-only)").
+			Value(&editPatterns),
+	))
+
+	if err := form.Run(); err != nil {
+		return config.Agent{}, err
+	}
+
+	// Only prompt for commit policy when the agent can edit files.
+	if strings.TrimSpace(editPatterns) != "" {
+		policyForm := huh.NewForm(huh.NewGroup(
 			huh.NewSelect[string]().
 				Title("Commit policy").
 				Options(
@@ -242,13 +248,10 @@ func promptCustomAgent() (config.Agent, error) {
 					huh.NewOption("No commits (report only)", "false"),
 				).
 				Value(&commitPolicy),
-		).WithHideFunc(func() bool {
-			return strings.TrimSpace(editPatterns) == ""
-		}),
-	)
-
-	if err := form.Run(); err != nil {
-		return config.Agent{}, err
+		))
+		if err := policyForm.Run(); err != nil {
+			return config.Agent{}, err
+		}
 	}
 
 	canEdit := splitAndTrim(editPatterns)
@@ -316,7 +319,7 @@ func offerGitignore(repoRoot string) error {
 	defer f.Close()
 
 	// If the file exists and doesn't end with a newline, add one first.
-	if info, _ := f.Stat(); info.Size() > 0 {
+	if info, err := f.Stat(); err == nil && info.Size() > 0 {
 		// Re-read last byte to check for trailing newline.
 		data, _ := os.ReadFile(gitignorePath)
 		if len(data) > 0 && data[len(data)-1] != '\n' {
