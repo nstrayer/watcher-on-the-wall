@@ -4,27 +4,26 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strconv"
 	"syscall"
+
+	"github.com/nstrayer/watcher-on-the-wall/internal/paths"
 )
 
-// DefaultPIDPath is the PID file location relative to the repo root.
-const DefaultPIDPath = ".watcher/daemon.pid"
-
 // Daemon manages the background watcher process lifecycle.
+// In global mode the PID file lives at ~/.config/watcher/daemon.pid.
 type Daemon struct {
-	repoRoot string
-	pidPath  string
-	cleanup  []func()
+	pidPath string
+	cleanup []func()
 }
 
-// New creates a new Daemon for the given repo root.
-func New(repoRoot string) *Daemon {
-	return &Daemon{
-		repoRoot: repoRoot,
-		pidPath:  filepath.Join(repoRoot, DefaultPIDPath),
+// New creates a Daemon using the global PID path.
+func New() (*Daemon, error) {
+	pidPath, err := paths.PIDPath()
+	if err != nil {
+		return nil, fmt.Errorf("resolving PID path: %w", err)
 	}
+	return &Daemon{pidPath: pidPath}, nil
 }
 
 // OnCleanup registers a function to be called during shutdown.
@@ -34,9 +33,8 @@ func (d *Daemon) OnCleanup(fn func()) {
 
 // WritePID writes the current process PID to the PID file.
 func (d *Daemon) WritePID() error {
-	dir := filepath.Dir(d.pidPath)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("creating PID directory: %w", err)
+	if _, err := paths.EnsureDir(); err != nil {
+		return fmt.Errorf("creating global directory: %w", err)
 	}
 	pid := os.Getpid()
 	return os.WriteFile(d.pidPath, []byte(strconv.Itoa(pid)), 0o644)

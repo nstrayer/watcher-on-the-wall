@@ -17,7 +17,9 @@ import (
 	"github.com/nstrayer/watcher-on-the-wall/internal/git"
 	"github.com/nstrayer/watcher-on-the-wall/internal/ipc"
 	"github.com/nstrayer/watcher-on-the-wall/internal/orchestrator"
+	"github.com/nstrayer/watcher-on-the-wall/internal/paths"
 	"github.com/nstrayer/watcher-on-the-wall/internal/permissions"
+	"github.com/nstrayer/watcher-on-the-wall/internal/registry"
 	"github.com/nstrayer/watcher-on-the-wall/internal/store"
 	"github.com/nstrayer/watcher-on-the-wall/internal/watcher"
 	"github.com/spf13/cobra"
@@ -28,7 +30,7 @@ var foreground bool
 var startCmd = &cobra.Command{
 	Use:   "start",
 	Short: "Start the watcher daemon",
-	Long:  `Starts the background daemon that watches for new commits and runs agents.`,
+	Long:  `Starts the background daemon that watches all registered repos for new commits and runs agents.`,
 	RunE:  runStart,
 }
 
@@ -37,12 +39,58 @@ func init() {
 	rootCmd.AddCommand(startCmd)
 }
 
-func runStart(cmd *cobra.Command, args []string) error {
-	repoRoot, err := os.Getwd()
+// repoRunner holds per-repo state: git repo, watcher, orchestrator.
+type repoRunner struct {
+	repoPath string
+	config   *config.Config
+	repo     *git.Repo
+	watcher  *watcher.Watcher
+	orch     *orchestrator.Orchestrator
+	cancel   context.CancelFunc
+}
+
+// startRepoRunner creates and starts watching a single repo.
+func startRepoRunner(
+	repoPath string,
+	db *store.Store,
+	be backend.Backend,
+	handler orchestrator.ResultHandler,
+) (*repoRunner, error) {
+	cfg, err := config.LoadMerged(repoPath)
 	if err != nil {
-		return fmt.Errorf("getting working directory: %w", err)
+		return nil, fmt.Errorf("config: %w", err)
 	}
 
+	repo := git.NewRepo(repoPath)
+	tracker := &store.RepoTracker{Store: db, RepoPath: repoPath}
+	w := watcher.New(repo, tracker, 0)
+
+	orch := orchestrator.New(cfg, repo, be, handler)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	events, err := w.Watch(ctx)
+	if err != nil {
+		cancel()
+		return nil, fmt.Errorf("starting watcher: %w", err)
+	}
+
+	go func() {
+		for event := range events {
+			orch.HandleEvent(ctx, event)
+		}
+	}()
+
+	return &repoRunner{
+		repoPath: repoPath,
+		config:   cfg,
+		repo:     repo,
+		watcher:  w,
+		orch:     orch,
+		cancel:   cancel,
+	}, nil
+}
+
+func runStart(cmd *cobra.Command, args []string) error {
 	// Daemonize unless --foreground is set.
 	if !foreground {
 		isParent, err := daemon.Daemonize()
@@ -55,37 +103,38 @@ func runStart(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	// Load config.
-	cfg, err := config.Load(repoRoot, configPath)
-	if err != nil {
-		return fmt.Errorf("loading config: %w", err)
+	// Ensure global directory exists.
+	if _, err := paths.EnsureDir(); err != nil {
+		return fmt.Errorf("creating global directory: %w", err)
 	}
 
 	// Set up daemon.
-	d := daemon.New(repoRoot)
+	d, err := daemon.New()
+	if err != nil {
+		return err
+	}
 	if err := d.WritePID(); err != nil {
 		return fmt.Errorf("writing PID file: %w", err)
 	}
 
 	// Set up IPC server.
-	ipcServer, err := ipc.NewServer(repoRoot)
+	ipcServer, err := ipc.NewServer()
 	if err != nil {
 		return fmt.Errorf("starting IPC server: %w", err)
 	}
 	ipcServer.Accept()
 	d.OnCleanup(func() { ipcServer.Close() })
 
-	// Open SQLite database.
-	db, err := store.Open(filepath.Join(repoRoot, ".watcher", "watcher.db"))
+	// Open shared SQLite database.
+	dbPath, err := paths.DBPath()
+	if err != nil {
+		return fmt.Errorf("resolving DB path: %w", err)
+	}
+	db, err := store.Open(dbPath)
 	if err != nil {
 		return fmt.Errorf("opening database: %w", err)
 	}
 	d.OnCleanup(func() { db.Close() })
-
-	// Set up git repo and watcher.
-	repo := git.NewRepo(repoRoot)
-	tracker := &store.RepoTracker{Store: db, RepoPath: repoRoot}
-	w := watcher.New(repo, tracker, 0)
 
 	// Set up backend.
 	be := claudecode.New()
@@ -100,31 +149,43 @@ func runStart(cmd *cobra.Command, args []string) error {
 		proposals.Restore(p.ID, p.RepoPath, p.AgentName, p.Reasoning, p.Diff)
 	}
 
-	// Set up orchestrator.
+	// Shared result handler for all repos.
 	handler := &ipcResultHandler{server: ipcServer, store: proposals, db: db}
-	orch := orchestrator.New(cfg, repo, be, handler)
 
-	// Start watching.
-	ctx, cancel := context.WithCancel(context.Background())
-	d.OnCleanup(func() { cancel() })
-
-	events, err := w.Watch(ctx)
+	// Load registry and start per-repo runners.
+	reg, err := registry.Load()
 	if err != nil {
-		cancel()
-		return fmt.Errorf("starting watcher: %w", err)
+		return fmt.Errorf("loading registry: %w", err)
 	}
 
-	// Process events in a goroutine.
-	go func() {
-		for event := range events {
-			orch.HandleEvent(ctx, event)
+	runners := make(map[string]*repoRunner)
+	var mu sync.Mutex
+
+	for _, entry := range reg.EnabledRepos() {
+		runner, err := startRepoRunner(entry.Path, db, be, handler)
+		if err != nil {
+			log.Printf("WARNING: skipping %s: %v", entry.Path, err)
+			continue
 		}
-	}()
+		runners[entry.Path] = runner
+		log.Printf("Watching %s (%d agents)", entry.Path, len(runner.config.Agents))
+	}
+
+	d.OnCleanup(func() {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, r := range runners {
+			r.cancel()
+			r.orch.Flush()
+		}
+	})
 
 	// Handle incoming IPC messages.
 	go func() {
 		for msg := range ipcServer.Incoming() {
-			handleIPCMessage(msg, ipcServer, d, cfg, repo, proposals, db)
+			mu.Lock()
+			handleIPCMessage(msg, ipcServer, d, runners, proposals, db, be, handler, &mu)
+			mu.Unlock()
 		}
 	}()
 
@@ -132,12 +193,11 @@ func runStart(cmd *cobra.Command, args []string) error {
 		fmt.Println("Watcher running in foreground. Press Ctrl+C to stop.")
 	}
 
-	log.Printf("Watcher daemon started (PID %d), watching %d agents", os.Getpid(), len(cfg.Agents))
+	log.Printf("Watcher daemon started (PID %d), watching %d repos", os.Getpid(), len(runners))
 
 	// Block until signal.
 	sig := d.WaitForSignal()
 	log.Printf("Received %v, shutting down", sig)
-	orch.Flush()
 
 	return nil
 }
@@ -333,18 +393,36 @@ func (h *ipcResultHandler) HandleProposal(repoPath string, runID int64, agent co
 	})
 }
 
-func handleIPCMessage(msg ipc.Message, server *ipc.Server, d *daemon.Daemon, cfg *config.Config, repo *git.Repo, proposals *proposalStore, db *store.Store) {
+func handleIPCMessage(
+	msg ipc.Message,
+	server *ipc.Server,
+	d *daemon.Daemon,
+	runners map[string]*repoRunner,
+	proposals *proposalStore,
+	db *store.Store,
+	be backend.Backend,
+	handler orchestrator.ResultHandler,
+	mu *sync.Mutex,
+) {
 	switch msg.Type {
 	case ipc.MsgStatusRequest:
 		running, pid := d.IsRunning()
+
+		// Count total agents across all repos.
+		var totalAgents int
+		for _, r := range runners {
+			totalAgents += len(r.config.Agents)
+		}
+
 		server.Broadcast(ipc.Message{
 			Type: ipc.MsgStatusResponse,
 			Payload: ipc.StatusResponsePayload{
 				Running:    running,
 				PID:        pid,
-				AgentCount: len(cfg.Agents),
+				AgentCount: totalAgents,
 			},
 		})
+
 	case ipc.MsgHistoryRequest:
 		ctx := context.Background()
 		runs, err := db.ListAgentRuns(ctx, 50, "")
@@ -395,6 +473,7 @@ func handleIPCMessage(msg ipc.Message, server *ipc.Server, d *daemon.Daemon, cfg
 				Proposals: propSummaries,
 			},
 		})
+
 	case ipc.MsgApproveProposal:
 		if p, ok := msg.Payload.(ipc.ProposalActionPayload); ok {
 			proposal, found := proposals.Get(p.ID)
@@ -406,6 +485,10 @@ func handleIPCMessage(msg ipc.Message, server *ipc.Server, d *daemon.Daemon, cfg
 				log.Printf("approve: proposal %s has no file changes to apply", p.ID)
 				return
 			}
+
+			// Resolve the repo for this proposal.
+			repo := git.NewRepo(proposal.RepoPath)
+
 			// Pass 1: validate all paths before writing anything.
 			type validatedFile struct {
 				safePath string
@@ -461,6 +544,7 @@ func handleIPCMessage(msg ipc.Message, server *ipc.Server, d *daemon.Daemon, cfg
 			}
 			log.Printf("approved and committed proposal %s from %s", p.ID, proposal.Agent.Name)
 		}
+
 	case ipc.MsgRejectProposal:
 		if p, ok := msg.Payload.(ipc.ProposalActionPayload); ok {
 			proposals.Remove(p.ID)
@@ -469,6 +553,40 @@ func handleIPCMessage(msg ipc.Message, server *ipc.Server, d *daemon.Daemon, cfg
 			}
 			log.Printf("rejected proposal %s", p.ID)
 		}
+
+	case ipc.MsgRegistryReload:
+		newReg, err := registry.Load()
+		if err != nil {
+			log.Printf("ERROR: failed to reload registry: %v", err)
+			return
+		}
+		enabledPaths := make(map[string]bool)
+		for _, entry := range newReg.EnabledRepos() {
+			enabledPaths[entry.Path] = true
+			if _, exists := runners[entry.Path]; !exists {
+				// New repo -- start a runner.
+				runner, err := startRepoRunner(entry.Path, db, be, handler)
+				if err != nil {
+					log.Printf("WARNING: failed to start watcher for %s: %v", entry.Path, err)
+					continue
+				}
+				runners[entry.Path] = runner
+				log.Printf("Now watching %s (%d agents)", entry.Path, len(runner.config.Agents))
+			}
+		}
+		// Stop runners for removed/disabled repos.
+		for path, runner := range runners {
+			if !enabledPaths[path] {
+				runner.cancel()
+				runner.orch.Flush()
+				delete(runners, path)
+				log.Printf("Stopped watching %s", path)
+			}
+		}
+		server.Broadcast(ipc.Message{
+			Type:    ipc.MsgRegistryUpdated,
+			Payload: ipc.RegistryUpdatedPayload{RepoCount: len(runners)},
+		})
 	}
 }
 

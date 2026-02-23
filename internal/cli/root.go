@@ -14,13 +14,6 @@ update changelogs, review for security issues, and more.`,
 	SilenceErrors: true,
 }
 
-// configPath is the global flag for a custom config file path.
-var configPath string
-
-func init() {
-	rootCmd.PersistentFlags().StringVar(&configPath, "config", "", "path to config file (default: .watcher/config.yml)")
-}
-
 // Execute runs the root command.
 func Execute() error {
 	return rootCmd.Execute()

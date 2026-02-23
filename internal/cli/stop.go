@@ -2,7 +2,6 @@ package cli
 
 import (
 	"fmt"
-	"os"
 
 	"github.com/nstrayer/watcher-on-the-wall/internal/daemon"
 	"github.com/spf13/cobra"
@@ -20,12 +19,10 @@ func init() {
 }
 
 func runStop(cmd *cobra.Command, args []string) error {
-	repoRoot, err := os.Getwd()
+	d, err := daemon.New()
 	if err != nil {
-		return fmt.Errorf("getting working directory: %w", err)
+		return err
 	}
-
-	d := daemon.New(repoRoot)
 
 	running, pid := d.IsRunning()
 	if !running {

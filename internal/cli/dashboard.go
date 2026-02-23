@@ -2,7 +2,6 @@ package cli
 
 import (
 	"fmt"
-	"os"
 
 	"github.com/nstrayer/watcher-on-the-wall/internal/config"
 	"github.com/nstrayer/watcher-on-the-wall/internal/daemon"
@@ -23,26 +22,24 @@ func init() {
 }
 
 func runDashboard(cmd *cobra.Command, args []string) error {
-	repoRoot, err := os.Getwd()
-	if err != nil {
-		return fmt.Errorf("getting working directory: %w", err)
-	}
-
 	// Verify daemon is running.
-	d := daemon.New(repoRoot)
+	d, err := daemon.New()
+	if err != nil {
+		return err
+	}
 	running, _ := d.IsRunning()
 	if !running {
 		return fmt.Errorf("daemon is not running -- start it with 'watcher start'")
 	}
 
-	// Load config (best-effort; dashboard can run without it).
+	// Load global config for bell setting (best-effort).
 	var bellOn bool
-	if cfg, err := config.Load(repoRoot, configPath); err == nil {
+	if cfg, err := config.LoadGlobal(); err == nil {
 		bellOn = cfg.Bell
 	}
 
 	// Connect to the daemon over IPC.
-	client, err := ipc.NewClient(repoRoot)
+	client, err := ipc.NewClient()
 	if err != nil {
 		return fmt.Errorf("connecting to daemon: %w", err)
 	}

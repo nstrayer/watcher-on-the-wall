@@ -8,10 +8,9 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
-)
 
-// DefaultSocketName is the socket file name relative to the .watcher directory.
-const DefaultSocketName = ".watcher/watcher.sock"
+	"github.com/nstrayer/watcher-on-the-wall/internal/paths"
+)
 
 // Server listens on a Unix domain socket and pushes events to connected clients.
 type Server struct {
@@ -22,9 +21,12 @@ type Server struct {
 	incoming chan Message
 }
 
-// NewServer creates an IPC server at the given repo root.
-func NewServer(repoRoot string) (*Server, error) {
-	sockPath := filepath.Join(repoRoot, DefaultSocketName)
+// NewServer creates an IPC server at the global socket path.
+func NewServer() (*Server, error) {
+	sockPath, err := paths.SocketPath()
+	if err != nil {
+		return nil, fmt.Errorf("resolving socket path: %w", err)
+	}
 
 	// Ensure the directory exists.
 	if err := os.MkdirAll(filepath.Dir(sockPath), 0o755); err != nil {
@@ -126,9 +128,12 @@ type Client struct {
 	incoming chan Message
 }
 
-// NewClient connects to the IPC server at the given repo root.
-func NewClient(repoRoot string) (*Client, error) {
-	sockPath := filepath.Join(repoRoot, DefaultSocketName)
+// NewClient connects to the IPC server at the global socket path.
+func NewClient() (*Client, error) {
+	sockPath, err := paths.SocketPath()
+	if err != nil {
+		return nil, fmt.Errorf("resolving socket path: %w", err)
+	}
 	conn, err := net.Dial("unix", sockPath)
 	if err != nil {
 		return nil, fmt.Errorf("connecting to daemon: %w", err)
