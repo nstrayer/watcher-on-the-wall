@@ -187,13 +187,13 @@ func (m *Model) handleIPC(msg ipc.Message) tea.Cmd {
 	switch msg.Type {
 	case ipc.MsgCommitDetected:
 		if p, ok := msg.Payload.(ipc.CommitDetectedPayload); ok {
-			m.tree.AddCommit(p.CommitSHA, p.Branch, p.DetectedAt)
+			m.tree.AddCommit(p.RepoPath, p.CommitSHA, p.Branch, p.DetectedAt)
 		}
 
 	case ipc.MsgAgentStarted:
 		if p, ok := msg.Payload.(ipc.AgentStartedPayload); ok {
-			m.tree.EnsureCommit(p.CommitSHA)
-			m.tree.AddOrUpdateRun(p.CommitSHA, p.AgentName, StatusRunning,
+			m.tree.EnsureCommit(p.RepoPath, p.CommitSHA)
+			m.tree.AddOrUpdateRun(p.RepoPath, p.CommitSHA, p.AgentName, StatusRunning,
 				"", "", p.StartedAt, time.Time{})
 		}
 
@@ -205,19 +205,19 @@ func (m *Model) handleIPC(msg ipc.Message) tea.Cmd {
 				status = StatusError
 				errMsg = p.Error
 			}
-			m.tree.AddOrUpdateRun(p.CommitSHA, p.AgentName, status,
+			m.tree.AddOrUpdateRun(p.RepoPath, p.CommitSHA, p.AgentName, status,
 				p.Reasoning, errMsg, time.Time{}, p.EndedAt)
 		}
 
 	case ipc.MsgProposalReady:
 		if p, ok := msg.Payload.(ipc.ProposalReadyPayload); ok {
-			m.tree.SetProposal(p.CommitSHA, p.AgentName, p.ID, p.Diff, p.Reasoning)
+			m.tree.SetProposal(p.RepoPath, p.CommitSHA, p.AgentName, p.ID, p.Diff, p.Reasoning)
 			gotProposal = true
 		}
 
 	case ipc.MsgReportReady:
 		if p, ok := msg.Payload.(ipc.ReportReadyPayload); ok {
-			m.tree.AddOrUpdateRun(p.CommitSHA, p.AgentName, StatusCompleted,
+			m.tree.AddOrUpdateRun(p.RepoPath, p.CommitSHA, p.AgentName, StatusCompleted,
 				p.Reasoning, "", time.Time{}, p.CreatedAt)
 		}
 
@@ -250,14 +250,14 @@ func (m *Model) handleHistory(h ipc.HistoryResponsePayload) {
 			status = StatusError
 			errMsg = r.Error
 		}
-		m.tree.AddOrUpdateRun(r.CommitSHA, r.AgentName, status,
+		m.tree.AddOrUpdateRun(r.RepoPath, r.CommitSHA, r.AgentName, status,
 			r.Reasoning, errMsg, r.StartedAt, r.EndedAt)
 	}
 	for _, p := range h.Proposals {
 		if p.Status == "pending" {
-			m.tree.SetProposal(p.CommitSHA, p.AgentName, p.ID, p.Diff, p.Reasoning)
+			m.tree.SetProposal(p.RepoPath, p.CommitSHA, p.AgentName, p.ID, p.Diff, p.Reasoning)
 		} else {
-			m.tree.AddOrUpdateRun(p.CommitSHA, p.AgentName, StatusCompleted,
+			m.tree.AddOrUpdateRun(p.RepoPath, p.CommitSHA, p.AgentName, StatusCompleted,
 				p.Reasoning, "", p.CreatedAt, time.Time{})
 		}
 	}

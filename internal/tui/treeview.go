@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -197,10 +198,18 @@ func (tv *TreeView) View() string {
 
 func (tv *TreeView) renderCommitHeader(cg *CommitGroup) string {
 	sha := shortSHA(cg.CommitSHA)
-	label := sha
-	if cg.Branch != "" {
-		label = cg.Branch + " " + sha
+
+	// Build label: [repoName] [branch] shortSHA  timeAgo
+	var parts []string
+	if cg.RepoPath != "" {
+		parts = append(parts, filepath.Base(cg.RepoPath))
 	}
+	if cg.Branch != "" {
+		parts = append(parts, cg.Branch)
+	}
+	parts = append(parts, sha)
+	label := strings.Join(parts, " ")
+
 	ago := timeAgo(cg.DetectedAt)
 	if ago != "" {
 		label += "  " + ago
@@ -307,7 +316,7 @@ func (tv *TreeView) clampViewport() {
 }
 
 func runIdentity(run *RunEntry) string {
-	return run.CommitSHA + ":" + run.AgentName
+	return run.RepoPath + ":" + run.CommitSHA + ":" + run.AgentName
 }
 
 func runStyle(s RunStatus) lipgloss.Style {

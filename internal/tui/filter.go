@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"path/filepath"
 	"strings"
 
 	"github.com/charmbracelet/bubbles/textinput"
@@ -18,7 +19,7 @@ type FilterState struct {
 func NewFilterState() FilterState {
 	ti := textinput.New()
 	ti.Prompt = "/ "
-	ti.Placeholder = "filter by agent, sha, or status:pending"
+	ti.Placeholder = "filter by agent, sha, repo:name, or status:pending"
 	ti.CharLimit = 100
 	return FilterState{Input: ti}
 }
@@ -82,11 +83,21 @@ func MatchesRun(run *RunEntry, text string) bool {
 		return strings.ToLower(run.Status.String()) == statusFilter
 	}
 
-	// Case-insensitive substring match against agent name and commit SHA.
+	// Repo prefix matching.
+	if strings.HasPrefix(lower, "repo:") {
+		repoFilter := strings.TrimPrefix(lower, "repo:")
+		repoName := strings.ToLower(filepath.Base(run.RepoPath))
+		return strings.Contains(repoName, repoFilter)
+	}
+
+	// Case-insensitive substring match against agent name, commit SHA, and repo name.
 	if strings.Contains(strings.ToLower(run.AgentName), lower) {
 		return true
 	}
 	if strings.Contains(strings.ToLower(run.CommitSHA), lower) {
+		return true
+	}
+	if run.RepoPath != "" && strings.Contains(strings.ToLower(filepath.Base(run.RepoPath)), lower) {
 		return true
 	}
 

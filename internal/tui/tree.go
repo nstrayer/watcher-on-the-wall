@@ -63,6 +63,7 @@ func statusPriority(s RunStatus) int {
 
 // RunEntry represents a single agent run within a commit.
 type RunEntry struct {
+	RepoPath   string
 	AgentName  string
 	CommitSHA  string
 	Status     RunStatus
@@ -76,6 +77,7 @@ type RunEntry struct {
 
 // CommitGroup groups agent runs under a single commit.
 type CommitGroup struct {
+	RepoPath   string
 	CommitSHA  string
 	Branch     string
 	DetectedAt time.Time
@@ -96,8 +98,8 @@ func (cg *CommitGroup) SortRuns() {
 // Tree holds all commit groups and provides O(1) lookups.
 type Tree struct {
 	Commits   []*CommitGroup
-	commitIdx map[string]*CommitGroup // SHA -> group
-	runIdx    map[string]*RunEntry    // "SHA:agent" -> entry
+	commitIdx map[string]*CommitGroup // "repoPath:SHA" -> group
+	runIdx    map[string]*RunEntry    // "repoPath:SHA:agent" -> entry
 }
 
 // NewTree creates an empty tree.
@@ -108,13 +110,18 @@ func NewTree() *Tree {
 	}
 }
 
-func runKey(sha, agent string) string {
-	return sha + ":" + agent
+func commitKey(repoPath, sha string) string {
+	return repoPath + ":" + sha
 }
 
-// AddCommit adds a new commit group at the front (newest first), deduplicating by SHA.
-func (t *Tree) AddCommit(sha, branch string, detectedAt time.Time) {
-	if cg, ok := t.commitIdx[sha]; ok {
+func runKey(repoPath, sha, agent string) string {
+	return repoPath + ":" + sha + ":" + agent
+}
+
+// AddCommit adds a new commit group at the front (newest first), deduplicating by repoPath+SHA.
+func (t *Tree) AddCommit(repoPath, sha, branch string, detectedAt time.Time) {
+	key := commitKey(repoPath, sha)
+	if cg, ok := t.commitIdx[key]; ok {
 		// Update branch if it was missing (e.g. from history).
 		if cg.Branch == "" && branch != "" {
 			cg.Branch = branch
@@ -122,28 +129,30 @@ func (t *Tree) AddCommit(sha, branch string, detectedAt time.Time) {
 		return
 	}
 	cg := &CommitGroup{
+		RepoPath:   repoPath,
 		CommitSHA:  sha,
 		Branch:     branch,
 		DetectedAt: detectedAt,
 	}
 	// Prepend -- newest commits first.
 	t.Commits = append([]*CommitGroup{cg}, t.Commits...)
-	t.commitIdx[sha] = cg
+	t.commitIdx[key] = cg
 }
 
-// EnsureCommit returns the commit group for sha, creating a placeholder if needed.
-func (t *Tree) EnsureCommit(sha string) *CommitGroup {
-	if cg, ok := t.commitIdx[sha]; ok {
+// EnsureCommit returns the commit group for repoPath+sha, creating a placeholder if needed.
+func (t *Tree) EnsureCommit(repoPath, sha string) *CommitGroup {
+	key := commitKey(repoPath, sha)
+	if cg, ok := t.commitIdx[key]; ok {
 		return cg
 	}
-	t.AddCommit(sha, "", time.Now())
-	return t.commitIdx[sha]
+	t.AddCommit(repoPath, sha, "", time.Now())
+	return t.commitIdx[key]
 }
 
-// AddOrUpdateRun upserts a run entry for the given commit and agent.
-func (t *Tree) AddOrUpdateRun(sha, agent string, status RunStatus, reasoning, errMsg string, startedAt, endedAt time.Time) {
-	cg := t.EnsureCommit(sha)
-	key := runKey(sha, agent)
+// AddOrUpdateRun upserts a run entry for the given repo, commit, and agent.
+func (t *Tree) AddOrUpdateRun(repoPath, sha, agent string, status RunStatus, reasoning, errMsg string, startedAt, endedAt time.Time) {
+	cg := t.EnsureCommit(repoPath, sha)
+	key := runKey(repoPath, sha, agent)
 
 	if run, ok := t.runIdx[key]; ok {
 		run.Status = status
@@ -164,6 +173,7 @@ func (t *Tree) AddOrUpdateRun(sha, agent string, status RunStatus, reasoning, er
 	}
 
 	run := &RunEntry{
+		RepoPath:  repoPath,
 		AgentName: agent,
 		CommitSHA: sha,
 		Status:    status,
@@ -178,8 +188,8 @@ func (t *Tree) AddOrUpdateRun(sha, agent string, status RunStatus, reasoning, er
 }
 
 // SetProposal marks a run as pending with proposal data.
-func (t *Tree) SetProposal(sha, agent, proposalID, diff, reasoning string) {
-	key := runKey(sha, agent)
+func (t *Tree) SetProposal(repoPath, sha, agent, proposalID, diff, reasoning string) {
+	key := runKey(repoPath, sha, agent)
 	if run, ok := t.runIdx[key]; ok {
 		run.Status = StatusPending
 		run.ProposalID = proposalID
@@ -187,13 +197,14 @@ func (t *Tree) SetProposal(sha, agent, proposalID, diff, reasoning string) {
 		if reasoning != "" {
 			run.Reasoning = reasoning
 		}
-		if cg, ok := t.commitIdx[sha]; ok {
+		cKey := commitKey(repoPath, sha)
+		if cg, ok := t.commitIdx[cKey]; ok {
 			cg.SortRuns()
 		}
 		return
 	}
 	// Run not seen yet -- create it.
-	t.AddOrUpdateRun(sha, agent, StatusPending, reasoning, "", time.Time{}, time.Time{})
+	t.AddOrUpdateRun(repoPath, sha, agent, StatusPending, reasoning, "", time.Time{}, time.Time{})
 	if run, ok := t.runIdx[key]; ok {
 		run.ProposalID = proposalID
 		run.Diff = diff
@@ -207,7 +218,8 @@ func (t *Tree) RemoveProposal(proposalID string) {
 			run.ProposalID = ""
 			run.Diff = ""
 			run.Status = StatusCompleted
-			if cg, ok := t.commitIdx[run.CommitSHA]; ok {
+			cKey := commitKey(run.RepoPath, run.CommitSHA)
+			if cg, ok := t.commitIdx[cKey]; ok {
 				cg.SortRuns()
 			}
 			return
@@ -230,12 +242,14 @@ func (t *Tree) Counts() (running, pending, errored int) {
 	return
 }
 
-// LatestBranch returns the branch from the most recent commit that has one.
-func (t *Tree) LatestBranch() string {
+// RepoCount returns the number of distinct repos in the tree.
+func (t *Tree) RepoCount() int {
+	repos := make(map[string]bool)
 	for _, cg := range t.Commits {
-		if cg.Branch != "" {
-			return cg.Branch
+		if cg.RepoPath != "" {
+			repos[cg.RepoPath] = true
 		}
 	}
-	return ""
+	return len(repos)
 }
+

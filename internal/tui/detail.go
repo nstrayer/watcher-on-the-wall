@@ -109,6 +109,9 @@ func (d *DetailOverlay) setContent() {
 	run := d.run
 
 	// Header section.
+	if run.RepoPath != "" {
+		sb.WriteString(styleDetailHeader.Render("Repo: ") + run.RepoPath + "\n")
+	}
 	sb.WriteString(styleDetailHeader.Render("Agent: ") + run.AgentName + "\n")
 	sb.WriteString(styleDetailHeader.Render("Commit: ") + shortSHA(run.CommitSHA) + "\n")
 	sb.WriteString(styleDetailHeader.Render("Status: ") + run.Status.Icon() + " " + run.Status.String() + "\n")
