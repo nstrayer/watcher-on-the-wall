@@ -466,8 +466,10 @@ func promptCustomAgent() (config.Agent, error) {
 		return config.Agent{}, err
 	}
 
-	// Only prompt for commit policy when the agent can edit files.
-	if strings.TrimSpace(editPatterns) != "" {
+	canEdit := splitAndTrim(editPatterns)
+
+	// Only prompt for commit policy when the agent can actually edit files.
+	if len(canEdit) > 0 {
 		policyForm := huh.NewForm(huh.NewGroup(
 			huh.NewSelect[string]().
 				Title("Commit policy").
@@ -482,8 +484,6 @@ func promptCustomAgent() (config.Agent, error) {
 			return config.Agent{}, err
 		}
 	}
-
-	canEdit := splitAndTrim(editPatterns)
 
 	policy := config.CommitPolicyFalse
 	if len(canEdit) > 0 {
@@ -510,7 +510,7 @@ func writeConfig(path string, cfg *config.Config) error {
 		return err
 	}
 
-	return os.WriteFile(path, data, 0o644)
+	return os.WriteFile(path, data, 0o600)
 }
 
 func checkClaude() error {

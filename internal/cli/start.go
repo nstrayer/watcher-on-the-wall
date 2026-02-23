@@ -58,7 +58,11 @@ func startRepoRunner(
 ) (*repoRunner, error) {
 	cfg, err := config.LoadMerged(repoPath)
 	if err != nil {
-		return nil, fmt.Errorf("config: %w", err)
+		// Fall back to legacy per-repo config for backward compatibility.
+		cfg, err = config.Load(repoPath, "")
+		if err != nil {
+			return nil, fmt.Errorf("config: %w", err)
+		}
 	}
 
 	repo := git.NewRepo(repoPath)
@@ -171,6 +175,10 @@ func runStart(cmd *cobra.Command, args []string) error {
 		log.Printf("Watching %s (%d agents)", entry.Path, len(runner.config.Agents))
 	}
 
+	if len(runners) == 0 {
+		log.Printf("WARNING: no repos are being watched. Run 'watcher init' in a repo to register it.")
+	}
+
 	d.OnCleanup(func() {
 		mu.Lock()
 		defer mu.Unlock()
@@ -184,7 +192,7 @@ func runStart(cmd *cobra.Command, args []string) error {
 	go func() {
 		for msg := range ipcServer.Incoming() {
 			mu.Lock()
-			handleIPCMessage(msg, ipcServer, d, runners, proposals, db, be, handler, &mu)
+			handleIPCMessage(msg, ipcServer, d, runners, proposals, db, be, handler)
 			mu.Unlock()
 		}
 	}()
@@ -402,7 +410,6 @@ func handleIPCMessage(
 	db *store.Store,
 	be backend.Backend,
 	handler orchestrator.ResultHandler,
-	mu *sync.Mutex,
 ) {
 	switch msg.Type {
 	case ipc.MsgStatusRequest:

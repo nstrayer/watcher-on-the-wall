@@ -172,9 +172,7 @@ For existing users with per-repo `.watcher/` setups:
 
 ### Config Directory Location
 
-Use `$XDG_CONFIG_HOME/watcher/` (defaulting to `~/.config/watcher/`) for config and registry. Use `$XDG_STATE_HOME/watcher/` (defaulting to `~/.local/state/watcher/`) for runtime files (DB, PID, socket). This follows XDG Base Directory conventions and avoids cluttering `$HOME`.
-
-Fallback for non-XDG systems: `~/.watcher/` as a single flat directory.
+All watcher state lives in a single directory: `$XDG_CONFIG_HOME/watcher/` (defaulting to `~/.config/watcher/`). This includes config, registry, database, PID file, and IPC socket. The directory is created with mode 0700 (owner-only) and files with 0600 for security.
 
 ## Success Criteria
 

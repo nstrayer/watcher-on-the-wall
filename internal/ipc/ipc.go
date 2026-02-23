@@ -28,8 +28,8 @@ func NewServer() (*Server, error) {
 		return nil, fmt.Errorf("resolving socket path: %w", err)
 	}
 
-	// Ensure the directory exists.
-	if err := os.MkdirAll(filepath.Dir(sockPath), 0o755); err != nil {
+	// Ensure the directory exists (owner-only access).
+	if err := os.MkdirAll(filepath.Dir(sockPath), 0o700); err != nil {
 		return nil, fmt.Errorf("creating socket directory: %w", err)
 	}
 
@@ -39,6 +39,12 @@ func NewServer() (*Server, error) {
 	listener, err := net.Listen("unix", sockPath)
 	if err != nil {
 		return nil, fmt.Errorf("listening on socket: %w", err)
+	}
+
+	// Restrict socket permissions to owner only.
+	if err := os.Chmod(sockPath, 0o600); err != nil {
+		listener.Close()
+		return nil, fmt.Errorf("setting socket permissions: %w", err)
 	}
 
 	return &Server{
