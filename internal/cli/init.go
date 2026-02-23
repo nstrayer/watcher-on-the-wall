@@ -12,13 +12,19 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/nstrayer/watcher-on-the-wall/internal/config"
+	"github.com/nstrayer/watcher-on-the-wall/internal/git"
+	"github.com/nstrayer/watcher-on-the-wall/internal/ipc"
+	"github.com/nstrayer/watcher-on-the-wall/internal/paths"
+	"github.com/nstrayer/watcher-on-the-wall/internal/registry"
 )
 
 var initCmd = &cobra.Command{
 	Use:   "init",
-	Short: "Initialize watcher in the current repository",
-	Long:  `Interactive setup wizard that generates a .watcher/config.yml file.`,
-	RunE:  runInit,
+	Short: "Register the current repository with the watcher",
+	Long: `Registers the current git repository in the global watcher registry.
+On first run, launches the agent setup wizard to create a global config.
+Optionally creates per-repo agent overrides.`,
+	RunE: runInit,
 }
 
 func init() {
@@ -93,26 +99,73 @@ func runInit(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("getting working directory: %w", err)
 	}
 
-	cfgPath := filepath.Join(repoRoot, config.DefaultConfigPath)
-	if _, err := os.Stat(cfgPath); err == nil {
-		var overwrite bool
-		form := huh.NewForm(huh.NewGroup(
-			huh.NewConfirm().
-				Title(fmt.Sprintf("Config already exists at %s. Overwrite?", cfgPath)).
-				Affirmative("Yes").
-				Negative("No").
-				Value(&overwrite),
-		))
-		if err := form.Run(); err != nil {
+	// Verify this is a git repo.
+	repo := git.NewRepo(repoRoot)
+	if _, err := repo.Head(); err != nil {
+		return fmt.Errorf("not a git repository (or no commits yet): %s", repoRoot)
+	}
+
+	// Check if global config exists.
+	globalCfgPath, err := paths.ConfigPath()
+	if err != nil {
+		return err
+	}
+
+	needsGlobalConfig := false
+	if _, err := os.Stat(globalCfgPath); os.IsNotExist(err) {
+		needsGlobalConfig = true
+	}
+
+	if needsGlobalConfig {
+		fmt.Println("First-time setup: configuring global agent defaults.")
+		fmt.Println()
+		if err := runGlobalConfigWizard(globalCfgPath); err != nil {
 			return err
-		}
-		if !overwrite {
-			fmt.Println("Aborted.")
-			return nil
 		}
 	}
 
-	// Check Claude Code CLI availability.
+	// Register repo in global registry.
+	reg, err := registry.Load()
+	if err != nil {
+		return err
+	}
+
+	added, err := reg.Add(repoRoot)
+	if err != nil {
+		return err
+	}
+	if added {
+		if err := reg.Save(); err != nil {
+			return err
+		}
+		fmt.Printf("Registered %s\n", repoRoot)
+	} else {
+		fmt.Printf("Already registered: %s\n", repoRoot)
+	}
+
+	// Offer per-repo override if global config already existed.
+	if !needsGlobalConfig {
+		if err := offerRepoOverride(repoRoot); err != nil {
+			return err
+		}
+	}
+
+	// Detect and offer migration of legacy .watcher/ setup.
+	if err := offerLegacyMigration(repoRoot); err != nil {
+		fmt.Printf("Warning: migration check: %v\n", err)
+	}
+
+	// Notify running daemon to reload registry.
+	notifyDaemonReload()
+
+	fmt.Println()
+	fmt.Println("Run 'watcher start' to begin watching, or 'watcher scan' for a one-time analysis.")
+	return nil
+}
+
+// runGlobalConfigWizard runs the agent selection wizard and writes the global config.
+func runGlobalConfigWizard(cfgPath string) error {
+	// Check Claude CLI availability.
 	fmt.Print("Checking for Claude Code CLI... ")
 	if err := checkClaude(); err != nil {
 		fmt.Printf("not found: %v\n", err)
@@ -123,7 +176,33 @@ func runInit(cmd *cobra.Command, args []string) error {
 	}
 	fmt.Println()
 
-	// Build multi-select options for preset agents.
+	agents, err := promptAgentSelection()
+	if err != nil {
+		return err
+	}
+
+	if len(agents) == 0 {
+		return fmt.Errorf("no agents selected")
+	}
+
+	agents = deduplicateAgents(agents)
+	applyDefaultThrottle(agents)
+
+	cfg := config.Config{Agents: agents}
+	if err := cfg.Validate(); err != nil {
+		return fmt.Errorf("invalid config: %w", err)
+	}
+
+	if err := writeConfig(cfgPath, &cfg); err != nil {
+		return fmt.Errorf("writing global config: %w", err)
+	}
+
+	fmt.Printf("Global config written to %s\n\n", cfgPath)
+	return nil
+}
+
+// promptAgentSelection runs the interactive preset selection + optional custom agent prompt.
+func promptAgentSelection() ([]config.Agent, error) {
 	var selectedPresets []string
 	options := make([]huh.Option[string], len(presetOrder))
 	for i, key := range presetOrder {
@@ -147,7 +226,7 @@ func runInit(cmd *cobra.Command, args []string) error {
 		),
 	)
 	if err := form.Run(); err != nil {
-		return err
+		return nil, err
 	}
 
 	var agents []config.Agent
@@ -158,47 +237,197 @@ func runInit(cmd *cobra.Command, args []string) error {
 	if addCustom {
 		agent, err := promptCustomAgent()
 		if err != nil {
-			return err
+			return nil, err
 		}
 		agents = append(agents, agent)
 	}
 
-	if len(agents) == 0 {
-		fmt.Println("No agents selected. Aborted.")
+	return agents, nil
+}
+
+// offerRepoOverride asks whether to create a per-repo config override.
+func offerRepoOverride(repoRoot string) error {
+	var createOverride bool
+	form := huh.NewForm(huh.NewGroup(
+		huh.NewConfirm().
+			Title("Create per-repo agent overrides for this repository?").
+			Description("Global defaults will be used if you skip this.").
+			Affirmative("Yes").
+			Negative("No").
+			Value(&createOverride),
+	))
+	if err := form.Run(); err != nil {
+		return err
+	}
+	if !createOverride {
 		return nil
 	}
 
-	// Deduplicate agents by name.
-	agents = deduplicateAgents(agents)
+	// Show current global agents.
+	global, err := config.LoadGlobal()
+	if err != nil {
+		return fmt.Errorf("loading global config: %w", err)
+	}
+	fmt.Println("\nCurrent global agents:")
+	for _, a := range global.Agents {
+		fmt.Printf("  - %-20s can_commit=%s\n", a.Name, a.CanCommit)
+	}
+	fmt.Println()
 
-	// Apply default throttle.
-	for i := range agents {
-		if agents[i].Throttle.Strategy == "" {
-			agents[i].Throttle.Strategy = config.ThrottleDebounce
+	// Let user disable global agents.
+	var disableNames []string
+	if len(global.Agents) > 0 {
+		disableOptions := make([]huh.Option[string], len(global.Agents))
+		for i, a := range global.Agents {
+			disableOptions[i] = huh.NewOption(a.Name, a.Name)
+		}
+		disableForm := huh.NewForm(huh.NewGroup(
+			huh.NewMultiSelect[string]().
+				Title("Select agents to DISABLE for this repo (leave empty to keep all)").
+				Options(disableOptions...).
+				Value(&disableNames),
+		))
+		if err := disableForm.Run(); err != nil {
+			return err
 		}
 	}
 
-	cfg := config.Config{Agents: agents}
-
-	// Validate before writing so the user gets immediate feedback.
-	if err := cfg.Validate(); err != nil {
-		return fmt.Errorf("invalid config: %w", err)
+	// Let user add repo-specific agents.
+	var addCustom bool
+	customForm := huh.NewForm(huh.NewGroup(
+		huh.NewConfirm().
+			Title("Add a custom agent for this repo?").
+			Affirmative("Yes").
+			Negative("No").
+			Value(&addCustom),
+	))
+	if err := customForm.Run(); err != nil {
+		return err
 	}
 
-	// Write config.
-	if err := writeConfig(cfgPath, &cfg); err != nil {
-		return fmt.Errorf("writing config: %w", err)
+	var overrideAgents []config.Agent
+
+	// Add disable entries.
+	for _, name := range disableNames {
+		enabled := false
+		overrideAgents = append(overrideAgents, config.Agent{
+			Name:    name,
+			Enabled: &enabled,
+		})
 	}
 
-	fmt.Printf("\nConfig written to %s\n", cfgPath)
-
-	// Offer to add .watcher/ to .gitignore.
-	if err := offerGitignore(repoRoot); err != nil {
-		fmt.Printf("Warning: could not update .gitignore: %v\n", err)
+	// Add custom agent if requested.
+	if addCustom {
+		agent, err := promptCustomAgent()
+		if err != nil {
+			return err
+		}
+		overrideAgents = append(overrideAgents, agent)
 	}
 
-	fmt.Println("Run 'watcher start' to begin watching, or 'watcher scan' for a one-time analysis.")
+	if len(overrideAgents) == 0 {
+		fmt.Println("No overrides specified.")
+		return nil
+	}
+
+	overrideCfg := config.Config{Agents: overrideAgents}
+	overridePath := filepath.Join(repoRoot, config.DefaultConfigPath)
+	if err := writeConfig(overridePath, &overrideCfg); err != nil {
+		return fmt.Errorf("writing per-repo override: %w", err)
+	}
+
+	fmt.Printf("Per-repo override written to %s\n", overridePath)
+	fmt.Println("You may want to add .watcher/ to .gitignore for this repo.")
 	return nil
+}
+
+// offerLegacyMigration detects an existing per-repo .watcher/config.yml that
+// was created before the global registry and offers to merge its agents into
+// the global config.
+func offerLegacyMigration(repoRoot string) error {
+	legacyCfgPath := filepath.Join(repoRoot, config.DefaultConfigPath)
+	if _, err := os.Stat(legacyCfgPath); os.IsNotExist(err) {
+		return nil // no legacy config
+	}
+
+	// Check if this looks like a legacy full config (has prompts) rather
+	// than a per-repo override (which might only have enabled:false entries).
+	legacy, err := config.Load(repoRoot, "")
+	if err != nil {
+		return nil // can't load -- skip silently
+	}
+	hasFullAgents := false
+	for _, a := range legacy.Agents {
+		if a.Prompt != "" {
+			hasFullAgents = true
+			break
+		}
+	}
+	if !hasFullAgents {
+		return nil // looks like a per-repo override, not legacy
+	}
+
+	var migrate bool
+	form := huh.NewForm(huh.NewGroup(
+		huh.NewConfirm().
+			Title("Found existing .watcher/config.yml with full agent configs. Migrate to global config?").
+			Description("Agents will be merged into the global config. The local config can then be removed.").
+			Affirmative("Yes").
+			Negative("No").
+			Value(&migrate),
+	))
+	if err := form.Run(); err != nil {
+		return err
+	}
+	if !migrate {
+		return nil
+	}
+
+	// Load global config.
+	global, err := config.LoadGlobal()
+	if err != nil {
+		return err
+	}
+
+	// Merge: add any agents from legacy not already in global.
+	existingNames := make(map[string]bool)
+	for _, a := range global.Agents {
+		existingNames[a.Name] = true
+	}
+	added := 0
+	for _, a := range legacy.Agents {
+		if !existingNames[a.Name] {
+			global.Agents = append(global.Agents, a)
+			added++
+		}
+	}
+
+	if added > 0 {
+		globalCfgPath, _ := paths.ConfigPath()
+		if err := writeConfig(globalCfgPath, global); err != nil {
+			return err
+		}
+		fmt.Printf("Migrated %d agent(s) to global config.\n", added)
+	} else {
+		fmt.Println("All legacy agents already exist in global config.")
+	}
+
+	fmt.Printf("You can now safely delete %s\n", filepath.Join(repoRoot, ".watcher"))
+	return nil
+}
+
+// notifyDaemonReload sends an IPC message to the running daemon to re-read
+// the registry. Silently does nothing if the daemon is not running.
+func notifyDaemonReload() {
+	client, err := ipc.NewClient()
+	if err != nil {
+		// Daemon not running -- that's fine, it will read registry on next start.
+		return
+	}
+	defer client.Close()
+
+	_ = client.Send(ipc.Message{Type: ipc.MsgRegistryReload})
+	fmt.Println("Notified running daemon to pick up changes.")
 }
 
 func promptCustomAgent() (config.Agent, error) {
@@ -284,59 +513,6 @@ func writeConfig(path string, cfg *config.Config) error {
 	return os.WriteFile(path, data, 0o644)
 }
 
-func offerGitignore(repoRoot string) error {
-	gitignorePath := filepath.Join(repoRoot, ".gitignore")
-	entry := ".watcher/"
-
-	// Check if .watcher/ is already in .gitignore.
-	if data, err := os.ReadFile(gitignorePath); err == nil {
-		for _, line := range strings.Split(string(data), "\n") {
-			if strings.TrimSpace(line) == entry {
-				return nil // already present
-			}
-		}
-	}
-
-	addEntry := true
-	form := huh.NewForm(huh.NewGroup(
-		huh.NewConfirm().
-			Title(fmt.Sprintf("Add %s to .gitignore?", entry)).
-			Affirmative("Yes").
-			Negative("No").
-			Value(&addEntry),
-	))
-	if err := form.Run(); err != nil {
-		return err
-	}
-	if !addEntry {
-		return nil
-	}
-
-	f, err := os.OpenFile(gitignorePath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-
-	// If the file exists and doesn't end with a newline, add one first.
-	if info, err := f.Stat(); err == nil && info.Size() > 0 {
-		// Re-read last byte to check for trailing newline.
-		data, _ := os.ReadFile(gitignorePath)
-		if len(data) > 0 && data[len(data)-1] != '\n' {
-			if _, err := f.WriteString("\n"); err != nil {
-				return err
-			}
-		}
-	}
-
-	if _, err := f.WriteString(entry + "\n"); err != nil {
-		return err
-	}
-
-	fmt.Printf("Added %s to .gitignore\n", entry)
-	return nil
-}
-
 func checkClaude() error {
 	cmd := exec.Command("claude", "--version")
 	return cmd.Run()
@@ -353,6 +529,14 @@ func deduplicateAgents(agents []config.Agent) []config.Agent {
 		result = append(result, a)
 	}
 	return result
+}
+
+func applyDefaultThrottle(agents []config.Agent) {
+	for i := range agents {
+		if agents[i].Throttle.Strategy == "" {
+			agents[i].Throttle.Strategy = config.ThrottleDebounce
+		}
+	}
 }
 
 func splitAndTrim(input string) []string {
