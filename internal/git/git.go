@@ -37,6 +37,11 @@ func (r *Repo) run(args ...string) (string, error) {
 	return strings.TrimSpace(stdout.String()), nil
 }
 
+// Root returns the top-level directory of the git repository.
+func (r *Repo) Root() (string, error) {
+	return r.run("rev-parse", "--show-toplevel")
+}
+
 // Head returns the current HEAD SHA.
 func (r *Repo) Head() (string, error) {
 	return r.run("rev-parse", "HEAD")

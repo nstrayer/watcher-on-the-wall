@@ -92,6 +92,17 @@ func (s *Store) SetBranchSHA(ctx context.Context, repoPath, branch, sha string) 
 	return nil
 }
 
+// DeleteBranchSHA removes a branch state row for a specific repo path.
+func (s *Store) DeleteBranchSHA(ctx context.Context, repoPath, branch string) error {
+	_, err := s.db.ExecContext(ctx,
+		`DELETE FROM branch_state WHERE repo_path = ? AND branch = ?`,
+		repoPath, branch)
+	if err != nil {
+		return fmt.Errorf("deleting branch SHA: %w", err)
+	}
+	return nil
+}
+
 // --- Agent runs ---
 
 // InsertAgentRun creates a new agent run record and returns its ID.

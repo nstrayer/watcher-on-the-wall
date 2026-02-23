@@ -65,11 +65,18 @@ func SocketPath() (string, error) {
 	return filepath.Join(dir, "watcher.sock"), nil
 }
 
-// EnsureDir creates the global directory if it does not exist.
+// EnsureDir creates the global directory if it does not exist and tightens
+// permissions on pre-existing directories (e.g. from older versions).
 func EnsureDir() (string, error) {
 	dir, err := GlobalDir()
 	if err != nil {
 		return "", err
 	}
-	return dir, os.MkdirAll(dir, 0o700)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	// Tighten permissions on pre-existing directories that may have been
+	// created with looser defaults by an earlier version.
+	_ = os.Chmod(dir, 0o700)
+	return dir, nil
 }

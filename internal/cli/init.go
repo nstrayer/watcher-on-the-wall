@@ -94,15 +94,20 @@ var presetLabels = map[string]string{
 }
 
 func runInit(cmd *cobra.Command, args []string) error {
-	repoRoot, err := os.Getwd()
+	cwd, err := os.Getwd()
 	if err != nil {
 		return fmt.Errorf("getting working directory: %w", err)
 	}
 
-	// Verify this is a git repo.
-	repo := git.NewRepo(repoRoot)
+	// Resolve canonical repo root via git to handle subdirectories.
+	repo := git.NewRepo(cwd)
+	repoRoot, err := repo.Root()
+	if err != nil {
+		return fmt.Errorf("not a git repository (or no commits yet): %s", cwd)
+	}
+	// Also verify there is at least one commit.
 	if _, err := repo.Head(); err != nil {
-		return fmt.Errorf("not a git repository (or no commits yet): %s", repoRoot)
+		return fmt.Errorf("no commits yet in %s; make an initial commit first", repoRoot)
 	}
 
 	// Check if global config exists.
@@ -143,16 +148,17 @@ func runInit(cmd *cobra.Command, args []string) error {
 		fmt.Printf("Already registered: %s\n", repoRoot)
 	}
 
+	// Detect and offer migration of legacy .watcher/ setup BEFORE offering
+	// overrides, so legacy config is read before it could be overwritten.
+	if err := offerLegacyMigration(repoRoot); err != nil {
+		fmt.Printf("Warning: migration check: %v\n", err)
+	}
+
 	// Offer per-repo override if global config already existed.
 	if !needsGlobalConfig {
 		if err := offerRepoOverride(repoRoot); err != nil {
 			return err
 		}
-	}
-
-	// Detect and offer migration of legacy .watcher/ setup.
-	if err := offerLegacyMigration(repoRoot); err != nil {
-		fmt.Printf("Warning: migration check: %v\n", err)
 	}
 
 	// Notify running daemon to reload registry.
@@ -247,6 +253,13 @@ func promptAgentSelection() ([]config.Agent, error) {
 
 // offerRepoOverride asks whether to create a per-repo config override.
 func offerRepoOverride(repoRoot string) error {
+	// If an override already exists, skip -- don't overwrite it.
+	overridePath := filepath.Join(repoRoot, config.DefaultConfigPath)
+	if _, err := os.Stat(overridePath); err == nil {
+		fmt.Printf("Per-repo override already exists at %s\n", overridePath)
+		return nil
+	}
+
 	var createOverride bool
 	form := huh.NewForm(huh.NewGroup(
 		huh.NewConfirm().
@@ -331,7 +344,6 @@ func offerRepoOverride(repoRoot string) error {
 	}
 
 	overrideCfg := config.Config{Agents: overrideAgents}
-	overridePath := filepath.Join(repoRoot, config.DefaultConfigPath)
 	if err := writeConfig(overridePath, &overrideCfg); err != nil {
 		return fmt.Errorf("writing per-repo override: %w", err)
 	}
@@ -426,7 +438,10 @@ func notifyDaemonReload() {
 	}
 	defer client.Close()
 
-	_ = client.Send(ipc.Message{Type: ipc.MsgRegistryReload})
+	if err := client.Send(ipc.Message{Type: ipc.MsgRegistryReload}); err != nil {
+		fmt.Printf("Warning: failed to notify daemon: %v\n", err)
+		return
+	}
 	fmt.Println("Notified running daemon to pick up changes.")
 }
 

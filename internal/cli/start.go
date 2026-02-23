@@ -58,11 +58,14 @@ func startRepoRunner(
 ) (*repoRunner, error) {
 	cfg, err := config.LoadMerged(repoPath)
 	if err != nil {
-		// Fall back to legacy per-repo config for backward compatibility.
-		cfg, err = config.Load(repoPath, "")
-		if err != nil {
-			return nil, fmt.Errorf("config: %w", err)
+		// Fall back to legacy per-repo config only when the global config
+		// is missing (first-time use before `watcher init`). For other
+		// errors (bad YAML, invalid agents) propagate the real error.
+		legacyCfg, legacyErr := config.Load(repoPath, "")
+		if legacyErr != nil {
+			return nil, fmt.Errorf("config: %w", err) // return original error
 		}
+		cfg = legacyCfg
 	}
 
 	repo := git.NewRepo(repoPath)

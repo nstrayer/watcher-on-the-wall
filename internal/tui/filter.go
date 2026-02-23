@@ -83,11 +83,15 @@ func MatchesRun(run *RunEntry, text string) bool {
 		return strings.ToLower(run.Status.String()) == statusFilter
 	}
 
-	// Repo prefix matching.
+	// Repo prefix matching: matches against both basename and full path.
 	if strings.HasPrefix(lower, "repo:") {
 		repoFilter := strings.TrimPrefix(lower, "repo:")
-		repoName := strings.ToLower(filepath.Base(run.RepoPath))
-		return strings.Contains(repoName, repoFilter)
+		if repoFilter == "" || run.RepoPath == "" {
+			return false
+		}
+		repoLower := strings.ToLower(run.RepoPath)
+		return strings.Contains(strings.ToLower(filepath.Base(run.RepoPath)), repoFilter) ||
+			strings.Contains(repoLower, repoFilter)
 	}
 
 	// Case-insensitive substring match against agent name, commit SHA, and repo name.
