@@ -82,9 +82,10 @@ func runStart(cmd *cobra.Command, args []string) error {
 	}
 	d.OnCleanup(func() { db.Close() })
 
-	// Set up git repo and watcher (store satisfies BranchTracker).
+	// Set up git repo and watcher.
 	repo := git.NewRepo(repoRoot)
-	w := watcher.New(repo, db, 0)
+	tracker := &store.RepoTracker{Store: db, RepoPath: repoRoot}
+	w := watcher.New(repo, tracker, 0)
 
 	// Set up backend.
 	be := claudecode.New()
@@ -96,7 +97,7 @@ func runStart(cmd *cobra.Command, args []string) error {
 		log.Printf("warning: failed to load pending proposals from DB: %v", err)
 	}
 	for _, p := range pending {
-		proposals.Restore(p.ID, p.AgentName, p.Reasoning, p.Diff)
+		proposals.Restore(p.ID, p.RepoPath, p.AgentName, p.Reasoning, p.Diff)
 	}
 
 	// Set up orchestrator.
@@ -143,8 +144,9 @@ func runStart(cmd *cobra.Command, args []string) error {
 
 // pendingProposal stores a proposal awaiting user review.
 type pendingProposal struct {
-	Agent  config.Agent
-	Result *backend.Result
+	RepoPath string
+	Agent    config.Agent
+	Result   *backend.Result
 }
 
 // proposalStore manages pending proposals that need user approval.
@@ -158,22 +160,23 @@ func newProposalStore() *proposalStore {
 	return &proposalStore{proposals: make(map[string]pendingProposal)}
 }
 
-func (s *proposalStore) Add(agent config.Agent, result *backend.Result) string {
+func (s *proposalStore) Add(repoPath string, agent config.Agent, result *backend.Result) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.counter++
 	id := fmt.Sprintf("proposal-%d", s.counter)
-	s.proposals[id] = pendingProposal{Agent: agent, Result: result}
+	s.proposals[id] = pendingProposal{RepoPath: repoPath, Agent: agent, Result: result}
 	return id
 }
 
 // Restore re-populates a proposal from DB state (no file changes available).
-func (s *proposalStore) Restore(id, agentName, reasoning, diff string) {
+func (s *proposalStore) Restore(id, repoPath, agentName, reasoning, diff string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.proposals[id] = pendingProposal{
-		Agent:  config.Agent{Name: agentName},
-		Result: &backend.Result{Reasoning: reasoning},
+		RepoPath: repoPath,
+		Agent:    config.Agent{Name: agentName},
+		Result:   &backend.Result{Reasoning: reasoning},
 	}
 	// Keep counter above any restored numeric ID to avoid collisions.
 	var n int
@@ -202,10 +205,11 @@ type ipcResultHandler struct {
 	db     *store.Store
 }
 
-func (h *ipcResultHandler) HandleCommitDetected(branch, commitSHA string) {
+func (h *ipcResultHandler) HandleCommitDetected(repoPath, branch, commitSHA string) {
 	h.server.Broadcast(ipc.Message{
 		Type: ipc.MsgCommitDetected,
 		Payload: ipc.CommitDetectedPayload{
+			RepoPath:   repoPath,
 			Branch:     branch,
 			CommitSHA:  commitSHA,
 			DetectedAt: time.Now(),
@@ -213,10 +217,11 @@ func (h *ipcResultHandler) HandleCommitDetected(branch, commitSHA string) {
 	})
 }
 
-func (h *ipcResultHandler) HandleAgentStart(agent config.Agent, commitSHA string) int64 {
+func (h *ipcResultHandler) HandleAgentStart(repoPath string, agent config.Agent, commitSHA string) int64 {
 	now := time.Now()
 
 	run := &store.AgentRun{
+		RepoPath:  repoPath,
 		AgentName: agent.Name,
 		CommitSHA: commitSHA,
 		Status:    "running",
@@ -230,6 +235,7 @@ func (h *ipcResultHandler) HandleAgentStart(agent config.Agent, commitSHA string
 	h.server.Broadcast(ipc.Message{
 		Type: ipc.MsgAgentStarted,
 		Payload: ipc.AgentStartedPayload{
+			RepoPath:  repoPath,
 			AgentName: agent.Name,
 			CommitSHA: commitSHA,
 			StartedAt: now,
@@ -239,7 +245,7 @@ func (h *ipcResultHandler) HandleAgentStart(agent config.Agent, commitSHA string
 	return runID
 }
 
-func (h *ipcResultHandler) HandleAgentEnd(runID int64, agent config.Agent, commitSHA string, result *backend.Result, runErr error) {
+func (h *ipcResultHandler) HandleAgentEnd(repoPath string, runID int64, agent config.Agent, commitSHA string, result *backend.Result, runErr error) {
 	now := time.Now()
 	status := "completed"
 	var reasoning, errMsg string
@@ -262,6 +268,7 @@ func (h *ipcResultHandler) HandleAgentEnd(runID int64, agent config.Agent, commi
 	h.server.Broadcast(ipc.Message{
 		Type: ipc.MsgAgentCompleted,
 		Payload: ipc.AgentCompletedPayload{
+			RepoPath:  repoPath,
 			AgentName: agent.Name,
 			CommitSHA: commitSHA,
 			Reasoning: reasoning,
@@ -272,18 +279,19 @@ func (h *ipcResultHandler) HandleAgentEnd(runID int64, agent config.Agent, commi
 	})
 }
 
-func (h *ipcResultHandler) HandleReport(agent config.Agent, result *backend.Result) {
+func (h *ipcResultHandler) HandleReport(repoPath string, agent config.Agent, result *backend.Result) {
 	h.server.Broadcast(ipc.Message{
 		Type: ipc.MsgReportReady,
 		Payload: ipc.ReportReadyPayload{
+			RepoPath:  repoPath,
 			AgentName: agent.Name,
 			Reasoning: result.Reasoning,
 		},
 	})
 }
 
-func (h *ipcResultHandler) HandleProposal(runID int64, agent config.Agent, result *backend.Result) {
-	id := h.store.Add(agent, result)
+func (h *ipcResultHandler) HandleProposal(repoPath string, runID int64, agent config.Agent, result *backend.Result) {
+	id := h.store.Add(repoPath, agent, result)
 
 	// Build a summary diff from file changes.
 	var diff string
@@ -299,6 +307,7 @@ func (h *ipcResultHandler) HandleProposal(runID int64, agent config.Agent, resul
 		dbProposal := &store.Proposal{
 			ID:        id,
 			RunID:     runID,
+			RepoPath:  repoPath,
 			AgentName: agent.Name,
 			Reasoning: result.Reasoning,
 			Diff:      diff,
@@ -314,6 +323,7 @@ func (h *ipcResultHandler) HandleProposal(runID int64, agent config.Agent, resul
 	h.server.Broadcast(ipc.Message{
 		Type: ipc.MsgProposalReady,
 		Payload: ipc.ProposalReadyPayload{
+			RepoPath:  repoPath,
 			ID:        id,
 			AgentName: agent.Name,
 			Reasoning: result.Reasoning,
@@ -337,7 +347,7 @@ func handleIPCMessage(msg ipc.Message, server *ipc.Server, d *daemon.Daemon, cfg
 		})
 	case ipc.MsgHistoryRequest:
 		ctx := context.Background()
-		runs, err := db.ListAgentRuns(ctx, 50)
+		runs, err := db.ListAgentRuns(ctx, 50, "")
 		if err != nil {
 			log.Printf("history: failed to list agent runs: %v", err)
 		}
@@ -350,6 +360,7 @@ func handleIPCMessage(msg ipc.Message, server *ipc.Server, d *daemon.Daemon, cfg
 		for _, r := range runs {
 			s := ipc.AgentRunSummary{
 				ID:        r.ID,
+				RepoPath:  r.RepoPath,
 				AgentName: r.AgentName,
 				CommitSHA: r.CommitSHA,
 				Status:    r.Status,
@@ -367,6 +378,7 @@ func handleIPCMessage(msg ipc.Message, server *ipc.Server, d *daemon.Daemon, cfg
 		for _, p := range pendingProps {
 			propSummaries = append(propSummaries, ipc.ProposalSummary{
 				ID:        p.ID,
+				RepoPath:  p.RepoPath,
 				AgentName: p.AgentName,
 				CommitSHA: p.CommitSHA,
 				Reasoning: p.Reasoning,

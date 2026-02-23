@@ -23,12 +23,13 @@ type AgentResult struct {
 }
 
 // ResultHandler is called at each stage of an agent's lifecycle.
+// All methods receive a repoPath identifying which repository the event belongs to.
 type ResultHandler interface {
-	HandleCommitDetected(branch, commitSHA string)
-	HandleAgentStart(agent config.Agent, commitSHA string) int64
-	HandleAgentEnd(runID int64, agent config.Agent, commitSHA string, result *backend.Result, err error)
-	HandleReport(agent config.Agent, result *backend.Result)
-	HandleProposal(runID int64, agent config.Agent, result *backend.Result)
+	HandleCommitDetected(repoPath, branch, commitSHA string)
+	HandleAgentStart(repoPath string, agent config.Agent, commitSHA string) int64
+	HandleAgentEnd(repoPath string, runID int64, agent config.Agent, commitSHA string, result *backend.Result, err error)
+	HandleReport(repoPath string, agent config.Agent, result *backend.Result)
+	HandleProposal(repoPath string, runID int64, agent config.Agent, result *backend.Result)
 }
 
 // Orchestrator coordinates commit events, agent matching, and backend dispatch.
@@ -99,7 +100,7 @@ func (o *Orchestrator) HandleEvent(ctx context.Context, event watcher.CommitEven
 	}
 
 	if o.handler != nil {
-		o.handler.HandleCommitDetected(event.Branch, event.NewSHA)
+		o.handler.HandleCommitDetected(event.RepoPath, event.Branch, event.NewSHA)
 	}
 
 	for _, agent := range o.cfg.Agents {
@@ -126,9 +127,10 @@ func (o *Orchestrator) dispatchAgent(ctx context.Context, agent config.Agent, ev
 	commitSHA := events[len(events)-1].NewSHA
 
 	// Notify handler that agent is starting.
+	repoPath := o.repo.Path
 	var runID int64
 	if o.handler != nil {
-		runID = o.handler.HandleAgentStart(agent, commitSHA)
+		runID = o.handler.HandleAgentStart(repoPath, agent, commitSHA)
 	}
 
 	// Build accumulated diff from all events.
@@ -146,7 +148,7 @@ func (o *Orchestrator) dispatchAgent(ctx context.Context, agent config.Agent, ev
 
 	// Notify handler that agent finished (success or failure).
 	if o.handler != nil {
-		o.handler.HandleAgentEnd(runID, agent, commitSHA, result, err)
+		o.handler.HandleAgentEnd(repoPath, runID, agent, commitSHA, result, err)
 	}
 
 	if err != nil {
@@ -159,7 +161,7 @@ func (o *Orchestrator) dispatchAgent(ctx context.Context, agent config.Agent, ev
 		return
 	}
 
-	o.processResult(ctx, agent, result, runID, commitSHA)
+	o.processResult(ctx, agent, result, runID, repoPath, commitSHA)
 }
 
 // DispatchParallel runs multiple agents in parallel against the same event.
@@ -201,7 +203,7 @@ func (o *Orchestrator) DispatchParallel(ctx context.Context, agents []config.Age
 }
 
 // processResult handles the output from an agent based on its can_commit policy.
-func (o *Orchestrator) processResult(ctx context.Context, agent config.Agent, result *backend.Result, runID int64, headSHA string) {
+func (o *Orchestrator) processResult(ctx context.Context, agent config.Agent, result *backend.Result, runID int64, repoPath, headSHA string) {
 	// Check file permissions if there are file changes.
 	if len(result.FileChanges) > 0 {
 		changedFiles := make([]string, 0, len(result.FileChanges))
@@ -219,11 +221,11 @@ func (o *Orchestrator) processResult(ctx context.Context, agent config.Agent, re
 		o.autoCommit(agent, result)
 	case config.CommitPolicyPrompt:
 		if o.handler != nil {
-			o.handler.HandleProposal(runID, agent, result)
+			o.handler.HandleProposal(repoPath, runID, agent, result)
 		}
 	case config.CommitPolicyFalse:
 		if o.handler != nil {
-			o.handler.HandleReport(agent, result)
+			o.handler.HandleReport(repoPath, agent, result)
 		}
 	}
 }

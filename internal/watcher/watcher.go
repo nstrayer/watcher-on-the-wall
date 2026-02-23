@@ -13,6 +13,7 @@ const DefaultPollInterval = 2 * time.Second
 
 // CommitEvent is emitted when a new commit is detected.
 type CommitEvent struct {
+	RepoPath string   // identifies which repo produced this event
 	Branch   string
 	OldSHA   string
 	NewSHA   string
@@ -107,11 +108,12 @@ func (w *Watcher) poll(ctx context.Context, ch chan<- CommitEvent) {
 	}
 
 	event := CommitEvent{
-		Branch: branch,
-		OldSHA: lastSHA,
-		NewSHA: head,
-		Diff:   diff,
-		Files:  files,
+		RepoPath: w.repo.Path,
+		Branch:   branch,
+		OldSHA:   lastSHA,
+		NewSHA:   head,
+		Diff:     diff,
+		Files:    files,
 	}
 
 	select {

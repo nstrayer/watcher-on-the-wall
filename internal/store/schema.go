@@ -6,7 +6,7 @@ import (
 )
 
 // schemaVersion is the current schema version. Bump when adding migrations.
-const schemaVersion = 1
+const schemaVersion = 2
 
 // migrations maps version numbers to the SQL that migrates from version-1 to version.
 // Version 1 is the initial schema.
@@ -47,6 +47,27 @@ CREATE TABLE IF NOT EXISTS proposals (
 CREATE INDEX IF NOT EXISTS idx_agent_runs_agent_name ON agent_runs(agent_name);
 CREATE INDEX IF NOT EXISTS idx_agent_runs_status ON agent_runs(status);
 CREATE INDEX IF NOT EXISTS idx_proposals_status ON proposals(status);
+`,
+	2: `
+-- Add repo_path to branch_state with composite primary key.
+CREATE TABLE branch_state_new (
+    repo_path TEXT NOT NULL DEFAULT '',
+    branch    TEXT NOT NULL,
+    sha       TEXT NOT NULL,
+    PRIMARY KEY (repo_path, branch)
+);
+INSERT INTO branch_state_new (repo_path, branch, sha)
+    SELECT '', branch, sha FROM branch_state;
+DROP TABLE branch_state;
+ALTER TABLE branch_state_new RENAME TO branch_state;
+
+-- Add repo_path to agent_runs.
+ALTER TABLE agent_runs ADD COLUMN repo_path TEXT NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS idx_agent_runs_repo_path ON agent_runs(repo_path);
+
+-- Add repo_path to proposals.
+ALTER TABLE proposals ADD COLUMN repo_path TEXT NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS idx_proposals_repo_path ON proposals(repo_path);
 `,
 }
 

@@ -26,6 +26,10 @@ const (
 
 	// Daemon -> TUI history response
 	MsgHistoryResponse MessageType = "history_response"
+
+	// Registry management
+	MsgRegistryReload  MessageType = "registry_reload"  // TUI/CLI -> Daemon: re-read registry
+	MsgRegistryUpdated MessageType = "registry_updated" // Daemon -> TUI/CLI: confirms reload
 )
 
 // Message is the envelope for all IPC communication.
@@ -100,6 +104,14 @@ func (m *Message) UnmarshalJSON(data []byte) error {
 			return fmt.Errorf("decoding %s payload: %w", raw.Type, err)
 		}
 		payload = p
+	case MsgRegistryUpdated:
+		var p RegistryUpdatedPayload
+		if err := json.Unmarshal(raw.Payload, &p); err != nil {
+			return fmt.Errorf("decoding %s payload: %w", raw.Type, err)
+		}
+		payload = p
+	case MsgRegistryReload, MsgStatusRequest, MsgHistoryRequest:
+		// No payload to decode.
 	default:
 		// Unknown type -- keep raw JSON as-is for forward compat.
 		var generic any
@@ -113,6 +125,7 @@ func (m *Message) UnmarshalJSON(data []byte) error {
 
 // CommitDetectedPayload is sent when the orchestrator receives a commit event.
 type CommitDetectedPayload struct {
+	RepoPath   string    `json:"repo_path"`
 	Branch     string    `json:"branch"`
 	CommitSHA  string    `json:"commit_sha"`
 	DetectedAt time.Time `json:"detected_at"`
@@ -120,6 +133,7 @@ type CommitDetectedPayload struct {
 
 // AgentStartedPayload is sent when an agent begins running.
 type AgentStartedPayload struct {
+	RepoPath  string    `json:"repo_path"`
 	AgentName string    `json:"agent_name"`
 	CommitSHA string    `json:"commit_sha"`
 	StartedAt time.Time `json:"started_at"`
@@ -127,6 +141,7 @@ type AgentStartedPayload struct {
 
 // AgentCompletedPayload is sent when an agent finishes running.
 type AgentCompletedPayload struct {
+	RepoPath  string    `json:"repo_path"`
 	AgentName string    `json:"agent_name"`
 	CommitSHA string    `json:"commit_sha"`
 	Reasoning string    `json:"reasoning"`
@@ -137,6 +152,7 @@ type AgentCompletedPayload struct {
 
 // ProposalReadyPayload is sent when an agent with can_commit:prompt produces changes.
 type ProposalReadyPayload struct {
+	RepoPath  string    `json:"repo_path"`
 	ID        string    `json:"id"`
 	AgentName string    `json:"agent_name"`
 	CommitSHA string    `json:"commit_sha"`
@@ -147,6 +163,7 @@ type ProposalReadyPayload struct {
 
 // ReportReadyPayload is sent when an agent with can_commit:false produces a report.
 type ReportReadyPayload struct {
+	RepoPath  string    `json:"repo_path"`
 	AgentName string    `json:"agent_name"`
 	CommitSHA string    `json:"commit_sha"`
 	Reasoning string    `json:"reasoning"`
@@ -171,6 +188,7 @@ type StatusResponsePayload struct {
 // AgentRunSummary is a lightweight view of an agent run for history responses.
 type AgentRunSummary struct {
 	ID        int64     `json:"id"`
+	RepoPath  string    `json:"repo_path"`
 	AgentName string    `json:"agent_name"`
 	CommitSHA string    `json:"commit_sha"`
 	Status    string    `json:"status"`
@@ -183,6 +201,7 @@ type AgentRunSummary struct {
 // ProposalSummary is a lightweight view of a proposal for history responses.
 type ProposalSummary struct {
 	ID        string    `json:"id"`
+	RepoPath  string    `json:"repo_path"`
 	AgentName string    `json:"agent_name"`
 	CommitSHA string    `json:"commit_sha"`
 	Reasoning string    `json:"reasoning"`
@@ -195,4 +214,9 @@ type ProposalSummary struct {
 type HistoryResponsePayload struct {
 	Runs      []AgentRunSummary `json:"runs"`
 	Proposals []ProposalSummary `json:"proposals"`
+}
+
+// RegistryUpdatedPayload confirms a registry reload.
+type RegistryUpdatedPayload struct {
+	RepoCount int `json:"repo_count"`
 }

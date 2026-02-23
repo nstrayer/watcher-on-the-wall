@@ -12,6 +12,7 @@ import (
 // AgentRun represents a single agent execution record.
 type AgentRun struct {
 	ID        int64
+	RepoPath  string
 	AgentName string
 	CommitSHA string
 	Status    string
@@ -25,6 +26,7 @@ type AgentRun struct {
 type Proposal struct {
 	ID        string
 	RunID     int64
+	RepoPath  string
 	AgentName string
 	CommitSHA string
 	Reasoning string
@@ -63,10 +65,12 @@ func (s *Store) Close() error {
 
 // --- Branch state (satisfies watcher.BranchTracker) ---
 
-// GetBranchSHA returns the last-seen SHA for a branch, or "" if unknown.
-func (s *Store) GetBranchSHA(ctx context.Context, branch string) (string, error) {
+// GetBranchSHA returns the last-seen SHA for a branch in a specific repo, or "" if unknown.
+func (s *Store) GetBranchSHA(ctx context.Context, repoPath, branch string) (string, error) {
 	var sha string
-	err := s.db.QueryRowContext(ctx, `SELECT sha FROM branch_state WHERE branch = ?`, branch).Scan(&sha)
+	err := s.db.QueryRowContext(ctx,
+		`SELECT sha FROM branch_state WHERE repo_path = ? AND branch = ?`,
+		repoPath, branch).Scan(&sha)
 	if err == sql.ErrNoRows {
 		return "", nil
 	}
@@ -76,12 +80,12 @@ func (s *Store) GetBranchSHA(ctx context.Context, branch string) (string, error)
 	return sha, nil
 }
 
-// SetBranchSHA upserts the last-seen SHA for a branch.
-func (s *Store) SetBranchSHA(ctx context.Context, branch, sha string) error {
+// SetBranchSHA upserts the last-seen SHA for a branch in a specific repo.
+func (s *Store) SetBranchSHA(ctx context.Context, repoPath, branch, sha string) error {
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO branch_state (branch, sha) VALUES (?, ?)
-		 ON CONFLICT(branch) DO UPDATE SET sha = excluded.sha`,
-		branch, sha)
+		`INSERT INTO branch_state (repo_path, branch, sha) VALUES (?, ?, ?)
+		 ON CONFLICT(repo_path, branch) DO UPDATE SET sha = excluded.sha`,
+		repoPath, branch, sha)
 	if err != nil {
 		return fmt.Errorf("setting branch SHA: %w", err)
 	}
@@ -93,9 +97,9 @@ func (s *Store) SetBranchSHA(ctx context.Context, branch, sha string) error {
 // InsertAgentRun creates a new agent run record and returns its ID.
 func (s *Store) InsertAgentRun(ctx context.Context, run *AgentRun) (int64, error) {
 	result, err := s.db.ExecContext(ctx,
-		`INSERT INTO agent_runs (agent_name, commit_sha, status, reasoning, error, started_at)
-		 VALUES (?, ?, ?, ?, ?, ?)`,
-		run.AgentName, run.CommitSHA, run.Status, run.Reasoning, run.Error,
+		`INSERT INTO agent_runs (repo_path, agent_name, commit_sha, status, reasoning, error, started_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		run.RepoPath, run.AgentName, run.CommitSHA, run.Status, run.Reasoning, run.Error,
 		run.StartedAt.UTC().Format(time.RFC3339))
 	if err != nil {
 		return 0, fmt.Errorf("inserting agent run: %w", err)
@@ -115,10 +119,20 @@ func (s *Store) UpdateAgentRun(ctx context.Context, id int64, status, reasoning,
 }
 
 // ListAgentRuns returns the most recent agent runs, up to limit.
-func (s *Store) ListAgentRuns(ctx context.Context, limit int) ([]AgentRun, error) {
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, agent_name, commit_sha, status, reasoning, error, started_at, ended_at
-		 FROM agent_runs ORDER BY id DESC LIMIT ?`, limit)
+// If repoPath is non-empty, only runs for that repo are returned.
+func (s *Store) ListAgentRuns(ctx context.Context, limit int, repoPath string) ([]AgentRun, error) {
+	var query string
+	var args []any
+	if repoPath != "" {
+		query = `SELECT id, repo_path, agent_name, commit_sha, status, reasoning, error, started_at, ended_at
+			FROM agent_runs WHERE repo_path = ? ORDER BY id DESC LIMIT ?`
+		args = []any{repoPath, limit}
+	} else {
+		query = `SELECT id, repo_path, agent_name, commit_sha, status, reasoning, error, started_at, ended_at
+			FROM agent_runs ORDER BY id DESC LIMIT ?`
+		args = []any{limit}
+	}
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("listing agent runs: %w", err)
 	}
@@ -129,7 +143,7 @@ func (s *Store) ListAgentRuns(ctx context.Context, limit int) ([]AgentRun, error
 		var r AgentRun
 		var startedAt string
 		var endedAt sql.NullString
-		if err := rows.Scan(&r.ID, &r.AgentName, &r.CommitSHA, &r.Status,
+		if err := rows.Scan(&r.ID, &r.RepoPath, &r.AgentName, &r.CommitSHA, &r.Status,
 			&r.Reasoning, &r.Error, &startedAt, &endedAt); err != nil {
 			return nil, fmt.Errorf("scanning agent run: %w", err)
 		}
@@ -155,9 +169,9 @@ func (s *Store) ListAgentRuns(ctx context.Context, limit int) ([]AgentRun, error
 // InsertProposal creates a new proposal record.
 func (s *Store) InsertProposal(ctx context.Context, p *Proposal) error {
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO proposals (id, run_id, agent_name, commit_sha, reasoning, diff, status, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		p.ID, p.RunID, p.AgentName, p.CommitSHA, p.Reasoning, p.Diff, p.Status,
+		`INSERT INTO proposals (id, run_id, repo_path, agent_name, commit_sha, reasoning, diff, status, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		p.ID, p.RunID, p.RepoPath, p.AgentName, p.CommitSHA, p.Reasoning, p.Diff, p.Status,
 		p.CreatedAt.UTC().Format(time.RFC3339), p.UpdatedAt.UTC().Format(time.RFC3339))
 	if err != nil {
 		return fmt.Errorf("inserting proposal: %w", err)
@@ -181,9 +195,9 @@ func (s *Store) GetProposal(ctx context.Context, id string) (*Proposal, error) {
 	var p Proposal
 	var createdAt, updatedAt string
 	err := s.db.QueryRowContext(ctx,
-		`SELECT id, run_id, agent_name, commit_sha, reasoning, diff, status, created_at, updated_at
+		`SELECT id, run_id, repo_path, agent_name, commit_sha, reasoning, diff, status, created_at, updated_at
 		 FROM proposals WHERE id = ?`, id).
-		Scan(&p.ID, &p.RunID, &p.AgentName, &p.CommitSHA, &p.Reasoning, &p.Diff, &p.Status,
+		Scan(&p.ID, &p.RunID, &p.RepoPath, &p.AgentName, &p.CommitSHA, &p.Reasoning, &p.Diff, &p.Status,
 			&createdAt, &updatedAt)
 	if err == sql.ErrNoRows {
 		return nil, nil
@@ -207,7 +221,7 @@ func (s *Store) GetProposal(ctx context.Context, id string) (*Proposal, error) {
 // ListPendingProposals returns all proposals with status "pending".
 func (s *Store) ListPendingProposals(ctx context.Context) ([]Proposal, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, run_id, agent_name, commit_sha, reasoning, diff, status, created_at, updated_at
+		`SELECT id, run_id, repo_path, agent_name, commit_sha, reasoning, diff, status, created_at, updated_at
 		 FROM proposals WHERE status = 'pending' ORDER BY created_at ASC`)
 	if err != nil {
 		return nil, fmt.Errorf("listing pending proposals: %w", err)
@@ -218,7 +232,7 @@ func (s *Store) ListPendingProposals(ctx context.Context) ([]Proposal, error) {
 	for rows.Next() {
 		var p Proposal
 		var createdAt, updatedAt string
-		if err := rows.Scan(&p.ID, &p.RunID, &p.AgentName, &p.CommitSHA, &p.Reasoning, &p.Diff, &p.Status,
+		if err := rows.Scan(&p.ID, &p.RunID, &p.RepoPath, &p.AgentName, &p.CommitSHA, &p.Reasoning, &p.Diff, &p.Status,
 			&createdAt, &updatedAt); err != nil {
 			return nil, fmt.Errorf("scanning proposal: %w", err)
 		}
