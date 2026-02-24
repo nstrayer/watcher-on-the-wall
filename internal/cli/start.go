@@ -58,9 +58,17 @@ func startRepoRunner(
 ) (*repoRunner, error) {
 	cfg, err := config.LoadMerged(repoPath)
 	if err != nil {
-		// Fall back to legacy per-repo config only when the global config
-		// is missing (first-time use before `watcher init`). For other
-		// errors (bad YAML, invalid agents) propagate the real error.
+		// Only fall back to legacy per-repo config when the global config
+		// file does not exist (first-time use before `watcher init`). If
+		// the global config exists but fails to load (bad YAML, invalid
+		// agents, etc.) propagate the real error instead of silently
+		// masking it with a stale legacy config.
+		cfgPath, _ := paths.ConfigPath()
+		if cfgPath != "" {
+			if _, statErr := os.Stat(cfgPath); statErr == nil {
+				return nil, fmt.Errorf("config: %w", err)
+			}
+		}
 		legacyCfg, legacyErr := config.Load(repoPath, "")
 		if legacyErr != nil {
 			return nil, fmt.Errorf("config: %w", err) // return original error

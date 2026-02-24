@@ -103,6 +103,36 @@ func (s *Store) DeleteBranchSHA(ctx context.Context, repoPath, branch string) er
 	return nil
 }
 
+// MigrateLegacyBranchSHA atomically writes a scoped branch state row and
+// deletes the legacy (repo_path='') row in a single transaction. This
+// prevents races where concurrent trackers could both claim the same
+// legacy row, and ensures the legacy row is only deleted after the
+// scoped row is successfully written.
+func (s *Store) MigrateLegacyBranchSHA(ctx context.Context, repoPath, branch, sha string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("beginning migration tx: %w", err)
+	}
+	defer tx.Rollback()
+
+	_, err = tx.ExecContext(ctx,
+		`INSERT INTO branch_state (repo_path, branch, sha) VALUES (?, ?, ?)
+		 ON CONFLICT(repo_path, branch) DO UPDATE SET sha = excluded.sha`,
+		repoPath, branch, sha)
+	if err != nil {
+		return fmt.Errorf("setting scoped branch SHA: %w", err)
+	}
+
+	_, err = tx.ExecContext(ctx,
+		`DELETE FROM branch_state WHERE repo_path = '' AND branch = ?`,
+		branch)
+	if err != nil {
+		return fmt.Errorf("deleting legacy branch SHA: %w", err)
+	}
+
+	return tx.Commit()
+}
+
 // --- Agent runs ---
 
 // InsertAgentRun creates a new agent run record and returns its ID.

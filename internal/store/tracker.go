@@ -32,13 +32,10 @@ func (t *RepoTracker) GetBranchSHA(ctx context.Context, branch string) (string, 
 		return "", err
 	}
 	if sha != "" {
-		// Migrate: write scoped row and delete legacy row so it cannot be
-		// claimed by a different repo.
-		if err := t.Store.SetBranchSHA(ctx, t.RepoPath, branch, sha); err != nil {
+		// Atomically migrate the legacy row to the scoped repo path and
+		// delete the legacy row in a single transaction.
+		if err := t.Store.MigrateLegacyBranchSHA(ctx, t.RepoPath, branch, sha); err != nil {
 			log.Printf("tracker: failed to migrate branch state for %s/%s: %v", t.RepoPath, branch, err)
-		}
-		if err := t.Store.DeleteBranchSHA(ctx, "", branch); err != nil {
-			log.Printf("tracker: failed to delete legacy branch state for %s: %v", branch, err)
 		}
 	}
 	return sha, nil

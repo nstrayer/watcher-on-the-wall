@@ -1,6 +1,7 @@
 package paths
 
 import (
+	"log"
 	"os"
 	"path/filepath"
 )
@@ -77,6 +78,8 @@ func EnsureDir() (string, error) {
 	}
 	// Tighten permissions on pre-existing directories that may have been
 	// created with looser defaults by an earlier version.
-	_ = os.Chmod(dir, 0o700)
+	if err := os.Chmod(dir, 0o700); err != nil {
+		log.Printf("warning: failed to tighten permissions on %s: %v", dir, err)
+	}
 	return dir, nil
 }
