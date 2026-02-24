@@ -27,8 +27,12 @@ if [ -f "$PID_FILE" ] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
         kill -0 "$OLD_PID" 2>/dev/null || break
         sleep 0.1
     done
-    "$INSTALL_DIR/watcher" start
-    echo "Daemon restarted with new binary."
+    if kill -0 "$OLD_PID" 2>/dev/null; then
+        echo "Warning: old daemon (PID $OLD_PID) did not exit in time. Skipping restart."
+    else
+        "$INSTALL_DIR/watcher" start
+        echo "Daemon restarted with new binary."
+    fi
 fi
 
 echo "Done. Run 'watcher --help' to get started."
