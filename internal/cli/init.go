@@ -253,7 +253,9 @@ func promptAgentSelection() ([]config.Agent, error) {
 	return agents, nil
 }
 
-// offerRepoOverride asks whether to create a per-repo config override.
+// offerRepoOverride presents an opt-in agent selection for this repo.
+// Global agents are shown in a MultiSelect (none pre-selected). Only selected
+// agents are enabled; unselected agents get enabled: false entries.
 func offerRepoOverride(repoRoot string) error {
 	// If an override already exists, skip -- don't overwrite it.
 	overridePath := filepath.Join(repoRoot, config.DefaultConfigPath)
@@ -262,88 +264,66 @@ func offerRepoOverride(repoRoot string) error {
 		return nil
 	}
 
-	var createOverride bool
-	form := huh.NewForm(huh.NewGroup(
-		huh.NewConfirm().
-			Title("Create per-repo agent overrides for this repository?").
-			Description("Global defaults will be used if you skip this.").
-			Affirmative("Yes").
-			Negative("No").
-			Value(&createOverride),
-	))
-	if err := form.Run(); err != nil {
-		return err
-	}
-	if !createOverride {
-		return nil
-	}
-
-	// Show current global agents.
 	global, err := config.LoadGlobal()
 	if err != nil {
 		return fmt.Errorf("loading global config: %w", err)
 	}
-	fmt.Println("\nCurrent global agents:")
-	for _, a := range global.Agents {
-		fmt.Printf("  - %-20s can_commit=%s\n", a.Name, a.CanCommit)
-	}
-	fmt.Println()
-
-	// Let user disable global agents.
-	var disableNames []string
-	if len(global.Agents) > 0 {
-		disableOptions := make([]huh.Option[string], len(global.Agents))
-		for i, a := range global.Agents {
-			disableOptions[i] = huh.NewOption(a.Name, a.Name)
-		}
-		disableForm := huh.NewForm(huh.NewGroup(
-			huh.NewMultiSelect[string]().
-				Title("Select agents to DISABLE for this repo (leave empty to keep all)").
-				Description("Enter to toggle, Tab to continue").
-				Options(disableOptions...).
-				Value(&disableNames),
-		)).WithKeyMap(multiSelectKeyMap())
-		if err := disableForm.Run(); err != nil {
-			return err
-		}
+	if len(global.Agents) == 0 {
+		fmt.Println("No global agents configured.")
+		return nil
 	}
 
-	// Let user add repo-specific agents.
+	// Build MultiSelect options from global agents (none pre-selected).
+	var enabledNames []string
+	options := make([]huh.Option[string], len(global.Agents))
+	for i, a := range global.Agents {
+		label := fmt.Sprintf("%-20s can_commit=%s", a.Name, a.CanCommit)
+		options[i] = huh.NewOption(label, a.Name)
+	}
+
 	var addCustom bool
-	customForm := huh.NewForm(huh.NewGroup(
-		huh.NewConfirm().
-			Title("Add a custom agent for this repo?").
-			Affirmative("Yes").
-			Negative("No").
-			Value(&addCustom),
-	))
-	if err := customForm.Run(); err != nil {
+	form := huh.NewForm(
+		huh.NewGroup(
+			huh.NewMultiSelect[string]().
+				Title("Which agents should run in this repo?").
+				Description("Enter to toggle, Tab to continue").
+				Options(options...).
+				Value(&enabledNames),
+		),
+		huh.NewGroup(
+			huh.NewConfirm().
+				Title("Add a custom agent for this repo?").
+				Affirmative("Yes").
+				Negative("No").
+				Value(&addCustom),
+		),
+	).WithKeyMap(multiSelectKeyMap())
+	if err := form.Run(); err != nil {
 		return err
 	}
 
-	var overrideAgents []config.Agent
-
-	// Add disable entries.
-	for _, name := range disableNames {
-		enabled := false
-		overrideAgents = append(overrideAgents, config.Agent{
-			Name:    name,
-			Enabled: &enabled,
-		})
+	enabledSet := make(map[string]bool)
+	for _, name := range enabledNames {
+		enabledSet[name] = true
 	}
 
-	// Add custom agent if requested.
+	var overrideAgents []config.Agent
+	for _, a := range global.Agents {
+		if !enabledSet[a.Name] {
+			enabled := false
+			overrideAgents = append(overrideAgents, config.Agent{
+				Name:    a.Name,
+				Enabled: &enabled,
+			})
+		}
+	}
+
 	if addCustom {
 		agent, err := promptCustomAgent()
 		if err != nil {
 			return err
 		}
 		overrideAgents = append(overrideAgents, agent)
-	}
-
-	if len(overrideAgents) == 0 {
-		fmt.Println("No overrides specified.")
-		return nil
 	}
 
 	overrideCfg := config.Config{Agents: overrideAgents}
