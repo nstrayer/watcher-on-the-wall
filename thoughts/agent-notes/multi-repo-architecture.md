@@ -30,6 +30,15 @@ logic lives in `config.MergeConfigs()`:
 - Agents with `enabled: false` are **removed** from the merged result.
 - The `Agent.Enabled` field is `*bool` (nil = enabled by default).
 
+### Init wizard per-repo override flow
+
+`offerRepoOverride()` in `internal/cli/init.go` uses an **opt-in** model:
+global agents are shown in a `MultiSelect` with none pre-selected. Only agents
+the user selects are enabled; all unselected agents get `enabled: false`
+entries in the override file. A follow-up confirm offers to add a custom
+repo-specific agent. The override file is always written (even if empty) so
+the repo is marked as configured.
+
 Loading order: `config.LoadGlobal()` -> `config.LoadRepoOverride(repoPath)` ->
 `config.MergeConfigs(global, override)` -> `Validate()`. The convenience wrapper
 `config.LoadMerged(repoPath)` does all of these steps.
@@ -59,6 +68,14 @@ Loading order: `config.LoadGlobal()` -> `config.LoadRepoOverride(repoPath)` ->
 When `init` registers a new repo, it sends `MsgRegistryReload` over IPC.
 The daemon's `handleIPCMessage` re-reads the registry, starts runners for new repos,
 and stops runners for removed/disabled repos. It then broadcasts `MsgRegistryUpdated`.
+
+## Install script daemon restart
+
+`install.sh` auto-restarts the daemon after installing a new binary. It checks
+`$XDG_CONFIG_HOME/watcher/daemon.pid` (or `~/.config/watcher/daemon.pid`) and
+uses `kill -0` to verify the process is alive, then runs `watcher stop` /
+`watcher start`. This means running `install.sh` on a live system is safe --
+the daemon will pick up the new binary without manual intervention.
 
 ## Legacy migration
 
