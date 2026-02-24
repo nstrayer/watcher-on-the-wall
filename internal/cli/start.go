@@ -63,11 +63,14 @@ func startRepoRunner(
 		// the global config exists but fails to load (bad YAML, invalid
 		// agents, etc.) propagate the real error instead of silently
 		// masking it with a stale legacy config.
-		cfgPath, _ := paths.ConfigPath()
-		if cfgPath != "" {
-			if _, statErr := os.Stat(cfgPath); statErr == nil {
-				return nil, fmt.Errorf("config: %w", err)
-			}
+		cfgPath, pathErr := paths.ConfigPath()
+		if pathErr != nil {
+			return nil, fmt.Errorf("config: %w", err)
+		}
+		if _, statErr := os.Stat(cfgPath); !os.IsNotExist(statErr) {
+			// Global config exists (or stat failed for non-ENOENT reasons
+			// like permissions); propagate the original LoadMerged error.
+			return nil, fmt.Errorf("config: %w", err)
 		}
 		legacyCfg, legacyErr := config.Load(repoPath, "")
 		if legacyErr != nil {
@@ -579,15 +582,16 @@ func handleIPCMessage(
 				log.Printf("config_reload: no runner for %s", p.RepoPath)
 				return
 			}
-			runner.cancel()
-			runner.orch.Flush()
-			delete(runners, p.RepoPath)
 
+			// Start new runner before canceling old one so a failed reload
+			// does not leave the repo unwatched.
 			newRunner, err := startRepoRunner(p.RepoPath, db, be, handler)
 			if err != nil {
-				log.Printf("config_reload: failed to restart %s: %v", p.RepoPath, err)
+				log.Printf("config_reload: failed to restart %s (keeping old config): %v", p.RepoPath, err)
 				return
 			}
+			runner.cancel()
+			runner.orch.Flush()
 			runners[p.RepoPath] = newRunner
 			log.Printf("Config reloaded for %s (%d agents)", p.RepoPath, len(newRunner.config.Agents))
 

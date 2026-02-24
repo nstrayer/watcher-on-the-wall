@@ -39,7 +39,7 @@ func SaveRepoOverride(repoRoot string, cfg *Config) error {
 		os.Remove(tmpPath)
 		return err
 	}
-	if err := os.Chmod(tmpPath, 0o644); err != nil {
+	if err := os.Chmod(tmpPath, 0o600); err != nil {
 		os.Remove(tmpPath)
 		return err
 	}
@@ -111,8 +111,9 @@ func ToggleAgentInOverride(repoRoot, agentName string, currentlyEnabled, isGloba
 	return SaveRepoOverride(repoRoot, override)
 }
 
-// AddAgentToOverride adds a global agent to a per-repo override.
-// This is a no-op if the agent already exists in the override.
+// AddAgentToOverride adds or re-enables a global agent in a per-repo override.
+// If the agent already exists and is disabled, it is re-enabled (entry removed
+// so the global definition takes effect). If already enabled, this is a no-op.
 func AddAgentToOverride(repoRoot string, agent Agent) error {
 	override, err := LoadRepoOverride(repoRoot)
 	if err != nil {
@@ -122,9 +123,14 @@ func AddAgentToOverride(repoRoot string, agent Agent) error {
 		override = &Config{}
 	}
 
-	for _, a := range override.Agents {
+	for i, a := range override.Agents {
 		if a.Name == agent.Name {
-			return nil // already present
+			if a.Enabled != nil && !*a.Enabled {
+				// Re-enable: remove the disabled entry so global takes effect.
+				override.Agents = append(override.Agents[:i], override.Agents[i+1:]...)
+				return SaveRepoOverride(repoRoot, override)
+			}
+			return nil // already enabled
 		}
 	}
 

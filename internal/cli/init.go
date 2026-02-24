@@ -288,6 +288,12 @@ func offerRepoOverride(repoRoot string) error {
 				Title("Which agents should run in this repo?").
 				Description("Enter to toggle, Tab to continue").
 				Options(options...).
+				Validate(func(selected []string) error {
+					if len(selected) == 0 {
+						return fmt.Errorf("select at least one agent")
+					}
+					return nil
+				}).
 				Value(&enabledNames),
 		),
 		huh.NewGroup(

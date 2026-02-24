@@ -19,9 +19,15 @@ fi
 # Restart daemon if one is currently running so it picks up the new binary.
 PID_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/watcher/daemon.pid"
 if [ -f "$PID_FILE" ] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
+    OLD_PID="$(cat "$PID_FILE")"
     echo "Restarting running daemon..."
-    watcher stop
-    watcher start
+    "$INSTALL_DIR/watcher" stop
+    # Wait for old process to exit before starting a new one.
+    for i in $(seq 1 30); do
+        kill -0 "$OLD_PID" 2>/dev/null || break
+        sleep 0.1
+    done
+    "$INSTALL_DIR/watcher" start
     echo "Daemon restarted with new binary."
 fi
 

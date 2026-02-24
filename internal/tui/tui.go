@@ -312,12 +312,10 @@ func (m *Model) openAgentPicker() {
 		return
 	}
 
-	// Build set of already-present agent names.
+	// Build set of already-present agent names (regardless of enabled state).
 	present := make(map[string]bool, len(repo.Agents))
 	for _, a := range repo.Agents {
-		if a.Enabled {
-			present[a.Name] = true
-		}
+		present[a.Name] = true
 	}
 
 	var available []config.Agent
@@ -483,10 +481,20 @@ func (m *Model) handleHistory(h ipc.HistoryResponsePayload) {
 
 func (m *Model) refreshAfterData() {
 	m.repos = m.tree.Repos()
-	// Clamp repoIndex if repos list shrank.
-	if m.repoIndex >= len(m.repos) {
-		m.repoIndex = -1
-		m.repoFilter = ""
+	// Re-sync repoIndex to repoFilter after repo list changes.
+	if m.repoFilter != "" {
+		found := false
+		for i, r := range m.repos {
+			if r == m.repoFilter {
+				m.repoIndex = i
+				found = true
+				break
+			}
+		}
+		if !found {
+			m.repoIndex = -1
+			m.repoFilter = ""
+		}
 	}
 	m.statusBar.Update(m.tree)
 	m.statusBar.SetRepoFilter(m.repoFilter)

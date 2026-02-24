@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"log"
 	"path/filepath"
 	"strings"
 
@@ -343,8 +344,8 @@ func LoadRepoData() (*RepoData, error) {
 	for _, entry := range reg.Repos {
 		override, err := config.LoadRepoOverride(entry.Path)
 		if err != nil {
-			// Skip repos with bad overrides.
-			continue
+			log.Printf("LoadRepoData: bad override for %s: %v", entry.Path, err)
+			override = nil // treat as no override, keep repo visible
 		}
 
 		// Build a map of override agents for quick lookup.
