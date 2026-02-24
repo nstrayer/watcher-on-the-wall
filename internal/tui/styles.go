@@ -40,4 +40,12 @@ var (
 	styleEmpty = lipgloss.NewStyle().
 			Foreground(lipgloss.Color("8")).
 			Italic(true)
+
+	// Agent enabled/disabled on repos page.
+	styleAgentEnabled  = lipgloss.NewStyle().Foreground(lipgloss.Color("2"))
+	styleAgentDisabled = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
+
+	// Page indicator for status bar.
+	stylePageActive   = lipgloss.NewStyle().Bold(true)
+	stylePageInactive = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
 )

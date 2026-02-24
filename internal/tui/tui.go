@@ -1,10 +1,12 @@
 package tui
 
 import (
+	"log"
 	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/nstrayer/watcher-on-the-wall/internal/config"
 	"github.com/nstrayer/watcher-on-the-wall/internal/ipc"
 )
 
@@ -13,19 +15,23 @@ type IPCMsg ipc.Message
 
 // Model is the top-level bubbletea model.
 type Model struct {
-	client     *ipc.Client
-	tree       *Tree
-	treeView   TreeView
-	detail     DetailOverlay
-	filter     FilterState
-	statusBar  StatusBar
-	bellOn     bool
-	action     *Action
-	width      int
-	height     int
-	repos      []string // sorted unique repo paths
-	repoIndex  int      // -1 = All, 0..len(repos)-1 = specific repo
-	repoFilter string   // "" = All, otherwise full repo path
+	client      *ipc.Client
+	tree        *Tree
+	treeView    TreeView
+	detail      DetailOverlay
+	filter      FilterState
+	statusBar   StatusBar
+	bellOn      bool
+	action      *Action
+	width       int
+	height      int
+	repos       []string // sorted unique repo paths
+	repoIndex   int      // -1 = All, 0..len(repos)-1 = specific repo
+	repoFilter  string   // "" = All, otherwise full repo path
+	page        Page
+	repoView    RepoView
+	agentPicker AgentPicker
+	repoData    *RepoData
 }
 
 // New creates a new TUI model connected to the daemon.
@@ -37,6 +43,7 @@ func New(client *ipc.Client, bellOn bool) Model {
 		filter:    NewFilterState(),
 		bellOn:    bellOn,
 		repoIndex: -1, // "All" by default
+		page:      PageRuns,
 	}
 }
 
@@ -64,35 +71,72 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Quit
 		}
 
-		// Route keys by active mode.
-		if m.filter.Active {
-			wasActive := m.filter.Active
-			changed, cmd := m.filter.Update(msg)
-			if cmd != nil {
-				cmds = append(cmds, cmd)
+		// Page switching with 1/2 keys -- only when no overlay is active.
+		if !m.filter.Active && !m.detail.visible && !m.agentPicker.visible {
+			switch msg.String() {
+			case "1":
+				if m.page != PageRuns {
+					m.page = PageRuns
+					m.statusBar.SetPage(PageRuns)
+				}
+				return m, tea.Batch(cmds...)
+			case "2":
+				if m.page != PageRepos {
+					m.page = PageRepos
+					m.statusBar.SetPage(PageRepos)
+					m.loadRepoData()
+				}
+				return m, tea.Batch(cmds...)
 			}
-			if changed {
-				m.treeView.Rebuild(m.tree, m.filter.Text, m.repoFilter)
-			}
-			// Reclaim the filter row when deactivated.
-			if wasActive && !m.filter.Active {
-				m.distributeSize()
-			}
-			return m, tea.Batch(cmds...)
 		}
 
-		if m.detail.visible {
-			action, cmd := m.detail.Update(msg)
-			if cmd != nil {
-				cmds = append(cmds, cmd)
+		// Route keys by page and active mode.
+		switch m.page {
+		case PageRuns:
+			if m.filter.Active {
+				wasActive := m.filter.Active
+				changed, cmd := m.filter.Update(msg)
+				if cmd != nil {
+					cmds = append(cmds, cmd)
+				}
+				if changed {
+					m.treeView.Rebuild(m.tree, m.filter.Text, m.repoFilter)
+				}
+				if wasActive && !m.filter.Active {
+					m.distributeSize()
+				}
+				return m, tea.Batch(cmds...)
 			}
-			if action != nil {
-				m.action = action
+
+			if m.detail.visible {
+				action, cmd := m.detail.Update(msg)
+				if cmd != nil {
+					cmds = append(cmds, cmd)
+				}
+				if action != nil {
+					m.action = action
+				}
+			} else {
+				cmd := m.handleTreeKeys(msg)
+				if cmd != nil {
+					cmds = append(cmds, cmd)
+				}
 			}
-		} else {
-			cmd := m.handleTreeKeys(msg)
-			if cmd != nil {
-				cmds = append(cmds, cmd)
+
+		case PageRepos:
+			if m.agentPicker.visible {
+				agent, cmd := m.agentPicker.Update(msg)
+				if cmd != nil {
+					cmds = append(cmds, cmd)
+				}
+				if agent != nil {
+					m.handleAddAgent(m.agentPicker.repoPath, *agent)
+				}
+			} else {
+				cmd := m.handleRepoKeys(msg)
+				if cmd != nil {
+					cmds = append(cmds, cmd)
+				}
 			}
 		}
 
@@ -116,17 +160,28 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 // View implements tea.Model.
 func (m Model) View() string {
-	if m.detail.visible {
-		return m.detail.View() + "\n" + m.statusBar.View()
-	}
+	switch m.page {
+	case PageRepos:
+		if m.agentPicker.visible {
+			return m.agentPicker.View() + "\n" + m.statusBar.View()
+		}
+		var sections []string
+		sections = append(sections, m.repoView.View())
+		sections = append(sections, m.statusBar.View())
+		return strings.Join(sections, "\n")
 
-	var sections []string
-	if m.filter.Active {
-		sections = append(sections, m.filter.View())
+	default: // PageRuns
+		if m.detail.visible {
+			return m.detail.View() + "\n" + m.statusBar.View()
+		}
+		var sections []string
+		if m.filter.Active {
+			sections = append(sections, m.filter.View())
+		}
+		sections = append(sections, m.treeView.View())
+		sections = append(sections, m.statusBar.View())
+		return strings.Join(sections, "\n")
 	}
-	sections = append(sections, m.treeView.View())
-	sections = append(sections, m.statusBar.View())
-	return strings.Join(sections, "\n")
 }
 
 func (m *Model) distributeSize() {
@@ -143,6 +198,8 @@ func (m *Model) distributeSize() {
 
 	m.treeView.SetSize(m.width, contentHeight)
 	m.detail.SetSize(m.width, contentHeight)
+	m.repoView.SetSize(m.width, contentHeight)
+	m.agentPicker.SetSize(m.width, contentHeight)
 }
 
 func (m *Model) handleTreeKeys(msg tea.KeyMsg) tea.Cmd {
@@ -190,6 +247,147 @@ func (m *Model) handleTreeKeys(msg tea.KeyMsg) tea.Cmd {
 	return nil
 }
 
+func (m *Model) handleRepoKeys(msg tea.KeyMsg) tea.Cmd {
+	switch msg.String() {
+	case "q":
+		return tea.Quit
+	case "enter", " ":
+		m.repoView.ToggleCollapse()
+		if m.repoData != nil {
+			m.repoView.Rebuild(m.repoData)
+		}
+		return nil
+	case "e":
+		m.toggleAgent()
+		return nil
+	case "a", "+":
+		m.openAgentPicker()
+		return nil
+	case "d", "backspace":
+		m.removeAgent()
+		return nil
+	case "up", "k":
+		m.repoView.MoveUp()
+		return nil
+	case "down", "j":
+		m.repoView.MoveDown()
+		return nil
+	case "pgup":
+		m.repoView.PageUp()
+		return nil
+	case "pgdown":
+		m.repoView.PageDown()
+		return nil
+	}
+	return nil
+}
+
+// toggleAgent toggles the enabled/disabled state of the agent at the cursor.
+func (m *Model) toggleAgent() {
+	repo, agent := m.repoView.CursorAgent()
+	if repo == nil || agent == nil {
+		return
+	}
+	err := config.ToggleAgentInOverride(repo.Path, agent.Name, agent.Enabled, agent.IsGlobal)
+	if err != nil {
+		log.Printf("toggle agent: %v", err)
+		return
+	}
+	m.notifyConfigReload(repo.Path)
+	m.reloadRepoData()
+}
+
+// openAgentPicker opens the agent picker for the repo at the cursor.
+func (m *Model) openAgentPicker() {
+	repo := m.repoView.CursorRepo()
+	if repo == nil {
+		return
+	}
+
+	// Load global agents not already enabled for this repo.
+	global, err := config.LoadGlobal()
+	if err != nil {
+		log.Printf("agent picker: %v", err)
+		return
+	}
+
+	// Build set of already-present agent names.
+	present := make(map[string]bool, len(repo.Agents))
+	for _, a := range repo.Agents {
+		if a.Enabled {
+			present[a.Name] = true
+		}
+	}
+
+	var available []config.Agent
+	for _, ga := range global.Agents {
+		if !present[ga.Name] {
+			available = append(available, ga)
+		}
+	}
+
+	m.agentPicker.Show(repo.Path, available)
+}
+
+// handleAddAgent adds the selected agent to the repo's override.
+func (m *Model) handleAddAgent(repoPath string, agent config.Agent) {
+	err := config.AddAgentToOverride(repoPath, agent)
+	if err != nil {
+		log.Printf("add agent: %v", err)
+		return
+	}
+	m.notifyConfigReload(repoPath)
+	m.reloadRepoData()
+}
+
+// removeAgent removes a custom agent from the repo's override.
+func (m *Model) removeAgent() {
+	repo, agent := m.repoView.CursorAgent()
+	if repo == nil || agent == nil {
+		return
+	}
+	if agent.IsGlobal {
+		return // can only disable global agents, not remove
+	}
+	err := config.RemoveAgentFromOverride(repo.Path, agent.Name, agent.IsGlobal)
+	if err != nil {
+		log.Printf("remove agent: %v", err)
+		return
+	}
+	m.notifyConfigReload(repo.Path)
+	m.reloadRepoData()
+}
+
+// notifyConfigReload sends a config reload IPC message to the daemon.
+func (m *Model) notifyConfigReload(repoPath string) {
+	m.client.Send(ipc.Message{
+		Type:    ipc.MsgConfigReload,
+		Payload: ipc.ConfigReloadPayload{RepoPath: repoPath},
+	})
+}
+
+// loadRepoData loads repo data from disk and rebuilds the repo view.
+func (m *Model) loadRepoData() {
+	data, err := LoadRepoData()
+	if err != nil {
+		log.Printf("load repo data: %v", err)
+		return
+	}
+	m.repoData = data
+	m.repoView.Rebuild(data)
+}
+
+// reloadRepoData reloads repo data and rebuilds the repo view in place.
+func (m *Model) reloadRepoData() {
+	data, err := LoadRepoData()
+	if err != nil {
+		log.Printf("reload repo data: %v", err)
+		return
+	}
+	m.repoData = data
+	m.repoView.Rebuild(data)
+}
+
 func (m *Model) handleIPC(msg ipc.Message) tea.Cmd {
 	var cmds []tea.Cmd
 	gotProposal := false
@@ -234,6 +432,12 @@ func (m *Model) handleIPC(msg ipc.Message) tea.Cmd {
 	case ipc.MsgHistoryResponse:
 		if h, ok := msg.Payload.(ipc.HistoryResponsePayload); ok {
 			m.handleHistory(h)
+		}
+
+	case ipc.MsgConfigUpdated:
+		// Daemon confirmed config reload. If on repos page, refresh.
+		if m.page == PageRepos {
+			m.reloadRepoData()
 		}
 	}
 
