@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/charmbracelet/bubbles/key"
 	"github.com/charmbracelet/huh"
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
@@ -220,6 +221,7 @@ func promptAgentSelection() ([]config.Agent, error) {
 		huh.NewGroup(
 			huh.NewMultiSelect[string]().
 				Title("Select agents to enable").
+				Description("Enter to toggle, Tab to continue").
 				Options(options...).
 				Value(&selectedPresets),
 		),
@@ -230,7 +232,7 @@ func promptAgentSelection() ([]config.Agent, error) {
 				Negative("No").
 				Value(&addCustom),
 		),
-	)
+	).WithKeyMap(multiSelectKeyMap())
 	if err := form.Run(); err != nil {
 		return nil, err
 	}
@@ -297,9 +299,10 @@ func offerRepoOverride(repoRoot string) error {
 		disableForm := huh.NewForm(huh.NewGroup(
 			huh.NewMultiSelect[string]().
 				Title("Select agents to DISABLE for this repo (leave empty to keep all)").
+				Description("Enter to toggle, Tab to continue").
 				Options(disableOptions...).
 				Value(&disableNames),
-		))
+		)).WithKeyMap(multiSelectKeyMap())
 		if err := disableForm.Run(); err != nil {
 			return err
 		}
@@ -552,6 +555,26 @@ func applyDefaultThrottle(agents []config.Agent) {
 			agents[i].Throttle.Strategy = config.ThrottleDebounce
 		}
 	}
+}
+
+// multiSelectKeyMap returns a KeyMap where Enter toggles items and Tab advances
+// to the next form step. The default huh behavior binds Enter to "next", which
+// causes users to accidentally skip past the MultiSelect without selecting anything.
+func multiSelectKeyMap() *huh.KeyMap {
+	km := huh.NewDefaultKeyMap()
+	km.MultiSelect.Toggle = key.NewBinding(
+		key.WithKeys("enter", " ", "x"),
+		key.WithHelp("enter", "toggle"),
+	)
+	km.MultiSelect.Next = key.NewBinding(
+		key.WithKeys("tab"),
+		key.WithHelp("tab", "next"),
+	)
+	km.MultiSelect.Submit = key.NewBinding(
+		key.WithKeys("tab"),
+		key.WithHelp("tab", "submit"),
+	)
+	return km
 }
 
 func splitAndTrim(input string) []string {
