@@ -30,6 +30,10 @@ const (
 	// Registry management
 	MsgRegistryReload  MessageType = "registry_reload"  // TUI/CLI -> Daemon: re-read registry
 	MsgRegistryUpdated MessageType = "registry_updated" // Daemon -> TUI/CLI: confirms reload
+
+	// Config management
+	MsgConfigReload  MessageType = "config_reload"  // TUI -> Daemon: re-read config for a repo
+	MsgConfigUpdated MessageType = "config_updated" // Daemon -> TUI: confirms config reload
 )
 
 // Message is the envelope for all IPC communication.
@@ -106,6 +110,18 @@ func (m *Message) UnmarshalJSON(data []byte) error {
 		payload = p
 	case MsgRegistryUpdated:
 		var p RegistryUpdatedPayload
+		if err := json.Unmarshal(raw.Payload, &p); err != nil {
+			return fmt.Errorf("decoding %s payload: %w", raw.Type, err)
+		}
+		payload = p
+	case MsgConfigReload:
+		var p ConfigReloadPayload
+		if err := json.Unmarshal(raw.Payload, &p); err != nil {
+			return fmt.Errorf("decoding %s payload: %w", raw.Type, err)
+		}
+		payload = p
+	case MsgConfigUpdated:
+		var p ConfigUpdatedPayload
 		if err := json.Unmarshal(raw.Payload, &p); err != nil {
 			return fmt.Errorf("decoding %s payload: %w", raw.Type, err)
 		}
@@ -219,4 +235,15 @@ type HistoryResponsePayload struct {
 // RegistryUpdatedPayload confirms a registry reload.
 type RegistryUpdatedPayload struct {
 	RepoCount int `json:"repo_count"`
+}
+
+// ConfigReloadPayload requests the daemon to reload config for a specific repo.
+type ConfigReloadPayload struct {
+	RepoPath string `json:"repo_path"`
+}
+
+// ConfigUpdatedPayload confirms a config reload for a repo.
+type ConfigUpdatedPayload struct {
+	RepoPath   string `json:"repo_path"`
+	AgentCount int    `json:"agent_count"`
 }

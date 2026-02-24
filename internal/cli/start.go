@@ -572,6 +572,34 @@ func handleIPCMessage(
 			log.Printf("rejected proposal %s", p.ID)
 		}
 
+	case ipc.MsgConfigReload:
+		if p, ok := msg.Payload.(ipc.ConfigReloadPayload); ok {
+			runner := runners[p.RepoPath]
+			if runner == nil {
+				log.Printf("config_reload: no runner for %s", p.RepoPath)
+				return
+			}
+			runner.cancel()
+			runner.orch.Flush()
+			delete(runners, p.RepoPath)
+
+			newRunner, err := startRepoRunner(p.RepoPath, db, be, handler)
+			if err != nil {
+				log.Printf("config_reload: failed to restart %s: %v", p.RepoPath, err)
+				return
+			}
+			runners[p.RepoPath] = newRunner
+			log.Printf("Config reloaded for %s (%d agents)", p.RepoPath, len(newRunner.config.Agents))
+
+			server.Broadcast(ipc.Message{
+				Type: ipc.MsgConfigUpdated,
+				Payload: ipc.ConfigUpdatedPayload{
+					RepoPath:   p.RepoPath,
+					AgentCount: len(newRunner.config.Agents),
+				},
+			})
+		}
+
 	case ipc.MsgRegistryReload:
 		newReg, err := registry.Load()
 		if err != nil {
