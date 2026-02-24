@@ -244,12 +244,22 @@ func (t *Tree) Counts() (running, pending, errored int) {
 
 // RepoCount returns the number of distinct repos in the tree.
 func (t *Tree) RepoCount() int {
-	repos := make(map[string]bool)
+	return len(t.Repos())
+}
+
+// Repos returns a sorted list of unique repo paths in the tree.
+func (t *Tree) Repos() []string {
+	seen := make(map[string]bool)
 	for _, cg := range t.Commits {
 		if cg.RepoPath != "" {
-			repos[cg.RepoPath] = true
+			seen[cg.RepoPath] = true
 		}
 	}
-	return len(repos)
+	repos := make([]string, 0, len(seen))
+	for r := range seen {
+		repos = append(repos, r)
+	}
+	sort.Strings(repos)
+	return repos
 }
 
