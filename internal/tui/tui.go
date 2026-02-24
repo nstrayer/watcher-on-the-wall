@@ -454,7 +454,10 @@ func (m *Model) handleIPC(msg ipc.Message) tea.Cmd {
 }
 
 func (m *Model) handleHistory(h ipc.HistoryResponsePayload) {
-	for _, r := range h.Runs {
+	// Runs arrive newest-first (ORDER BY id DESC). Iterate in reverse so
+	// oldest commits are prepended first and newest end up at the top.
+	for i := len(h.Runs) - 1; i >= 0; i-- {
+		r := h.Runs[i]
 		status := StatusCompleted
 		errMsg := ""
 		switch r.Status {
