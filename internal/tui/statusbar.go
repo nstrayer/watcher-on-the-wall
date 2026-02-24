@@ -46,12 +46,11 @@ func (sb *StatusBar) SetWidth(w int) {
 	sb.width = w
 }
 
-// View renders the status bar.
-func (sb *StatusBar) View() string {
+// TabBar renders the page tabs and contextual info at the top of the TUI.
+func (sb *StatusBar) TabBar() string {
 	pageIndicator := sb.renderPageIndicator()
 
-	var left, right string
-
+	var left string
 	switch sb.page {
 	case PageRuns:
 		repoLabel := "All"
@@ -60,19 +59,35 @@ func (sb *StatusBar) View() string {
 		}
 		left = fmt.Sprintf(" %s  repo: %s (%d) | running: %d | pending: %d | errors: %d",
 			pageIndicator, repoLabel, sb.repos, sb.running, sb.pending, sb.errored)
-		right = " [Tab] repo  [/] filter  [Enter] detail  [q] quit "
-
 	case PageRepos:
 		left = fmt.Sprintf(" %s", pageIndicator)
-		right = " [e] toggle  [+] add  [d] remove  [Enter] expand  [q] quit "
 	}
 
-	gap := sb.width - len(left) - len(right)
+	gap := sb.width - len(left)
 	if gap < 1 {
 		gap = 1
 	}
 
-	line := left + strings.Repeat(" ", gap) + right
+	line := left + strings.Repeat(" ", gap)
+	return styleTabBar.Width(sb.width).Render(line)
+}
+
+// View renders the keyboard shortcut bar at the bottom of the TUI.
+func (sb *StatusBar) View() string {
+	var hints string
+	switch sb.page {
+	case PageRuns:
+		hints = " [Tab] repo  [/] filter  [Enter] detail  [q] quit "
+	case PageRepos:
+		hints = " [e] toggle  [+] add  [d] remove  [Enter] expand  [q] quit "
+	}
+
+	gap := sb.width - len(hints)
+	if gap < 1 {
+		gap = 1
+	}
+
+	line := hints + strings.Repeat(" ", gap)
 	return styleStatusBar.Width(sb.width).Render(line)
 }
 

@@ -19,6 +19,11 @@ var (
 			Background(lipgloss.Color("8")).
 			Foreground(lipgloss.Color("15"))
 
+	// Tab bar (full-width top bar).
+	styleTabBar = lipgloss.NewStyle().
+			Foreground(lipgloss.Color("15")).
+			Background(lipgloss.Color("8"))
+
 	// Status bar (full-width bottom bar).
 	styleStatusBar = lipgloss.NewStyle().
 			Foreground(lipgloss.Color("15")).

@@ -160,26 +160,27 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 // View implements tea.Model.
 func (m Model) View() string {
+	tabBar := m.statusBar.TabBar()
+	shortcuts := m.statusBar.View()
+
 	switch m.page {
 	case PageRepos:
 		if m.agentPicker.visible {
-			return m.agentPicker.View() + "\n" + m.statusBar.View()
+			return tabBar + "\n" + m.agentPicker.View() + "\n" + shortcuts
 		}
-		var sections []string
-		sections = append(sections, m.repoView.View())
-		sections = append(sections, m.statusBar.View())
-		return strings.Join(sections, "\n")
+		return tabBar + "\n" + m.repoView.View() + "\n" + shortcuts
 
 	default: // PageRuns
 		if m.detail.visible {
-			return m.detail.View() + "\n" + m.statusBar.View()
+			return tabBar + "\n" + m.detail.View() + "\n" + shortcuts
 		}
 		var sections []string
+		sections = append(sections, tabBar)
 		if m.filter.Active {
 			sections = append(sections, m.filter.View())
 		}
 		sections = append(sections, m.treeView.View())
-		sections = append(sections, m.statusBar.View())
+		sections = append(sections, shortcuts)
 		return strings.Join(sections, "\n")
 	}
 }
@@ -187,8 +188,8 @@ func (m Model) View() string {
 func (m *Model) distributeSize() {
 	m.statusBar.SetWidth(m.width)
 
-	// Content height = total - 1 (status bar) - 1 if filter active.
-	contentHeight := m.height - 1
+	// Content height = total - 2 (tab bar + shortcut bar) - 1 if filter active.
+	contentHeight := m.height - 2
 	if m.filter.Active {
 		contentHeight--
 	}
