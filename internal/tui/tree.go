@@ -263,3 +263,35 @@ func (t *Tree) Repos() []string {
 	return repos
 }
 
+// Branches returns a sorted list of unique branch names across all commits.
+func (t *Tree) Branches() []string {
+	seen := make(map[string]bool)
+	for _, cg := range t.Commits {
+		if cg.Branch != "" {
+			seen[cg.Branch] = true
+		}
+	}
+	branches := make([]string, 0, len(seen))
+	for b := range seen {
+		branches = append(branches, b)
+	}
+	sort.Strings(branches)
+	return branches
+}
+
+// BranchesForRepo returns a sorted list of unique branch names for a specific repo.
+func (t *Tree) BranchesForRepo(repoPath string) []string {
+	seen := make(map[string]bool)
+	for _, cg := range t.Commits {
+		if cg.RepoPath == repoPath && cg.Branch != "" {
+			seen[cg.Branch] = true
+		}
+	}
+	branches := make([]string, 0, len(seen))
+	for b := range seen {
+		branches = append(branches, b)
+	}
+	sort.Strings(branches)
+	return branches
+}
+

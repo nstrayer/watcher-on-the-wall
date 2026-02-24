@@ -37,10 +37,6 @@ var (
 	styleDetailFooter = lipgloss.NewStyle().
 				Foreground(lipgloss.Color("8"))
 
-	// Filter input.
-	styleFilterPrompt = lipgloss.NewStyle().
-				Foreground(lipgloss.Color("3"))
-
 	// Empty state.
 	styleEmpty = lipgloss.NewStyle().
 			Foreground(lipgloss.Color("8")).
@@ -53,4 +49,11 @@ var (
 	// Page indicator for status bar.
 	stylePageActive   = lipgloss.NewStyle().Bold(true)
 	stylePageInactive = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
+
+	// Filter overlay section styles.
+	styleFilterSectionActive = lipgloss.NewStyle().
+					Bold(true).
+					Foreground(lipgloss.Color("14"))
+	styleFilterSectionInactive = lipgloss.NewStyle().
+					Foreground(lipgloss.Color("8"))
 )

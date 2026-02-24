@@ -26,10 +26,13 @@ type FlatRow struct {
 
 // Flatten converts the hierarchical tree into a flat row list, applying filters.
 // Commits with zero matching runs are omitted.
-func Flatten(tree *Tree, filter string, repoFilter string) []FlatRow {
+func Flatten(tree *Tree, filter string, repoFilter string, branchFilter string) []FlatRow {
 	var rows []FlatRow
 	for _, cg := range tree.Commits {
 		if repoFilter != "" && cg.RepoPath != repoFilter {
+			continue
+		}
+		if branchFilter != "" && cg.Branch != branchFilter {
 			continue
 		}
 		var runRows []FlatRow
@@ -72,9 +75,9 @@ func (tv *TreeView) SetSize(w, h int) {
 
 // Rebuild regenerates the flat rows from the tree, preserving cursor position
 // when possible. If atTop, resets cursor to the first run row.
-func (tv *TreeView) Rebuild(tree *Tree, filter string, repoFilter string) {
+func (tv *TreeView) Rebuild(tree *Tree, filter string, repoFilter string, branchFilter string) {
 	oldIdentity := tv.cursorIdentity()
-	tv.rows = Flatten(tree, filter, repoFilter)
+	tv.rows = Flatten(tree, filter, repoFilter, branchFilter)
 
 	if tv.atTop || oldIdentity == "" {
 		tv.cursor = tv.firstRunIndex()

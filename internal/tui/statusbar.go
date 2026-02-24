@@ -16,13 +16,15 @@ const (
 
 // StatusBar renders a persistent status line at the bottom of the TUI.
 type StatusBar struct {
-	page       Page
-	repos      int
-	running    int
-	pending    int
-	errored    int
-	width      int
-	repoFilter string // "" means "All"
+	page         Page
+	repos        int
+	running      int
+	pending      int
+	errored      int
+	width        int
+	repoFilter   string // "" means "All"
+	branchFilter string
+	textFilter   string
 }
 
 // Update refreshes the status bar counts from the tree.
@@ -36,9 +38,11 @@ func (sb *StatusBar) SetPage(p Page) {
 	sb.page = p
 }
 
-// SetRepoFilter updates the displayed repo filter name.
-func (sb *StatusBar) SetRepoFilter(name string) {
-	sb.repoFilter = name
+// SetFilters updates the displayed filter state from FilterCriteria.
+func (sb *StatusBar) SetFilters(fc FilterCriteria) {
+	sb.repoFilter = fc.RepoPath
+	sb.branchFilter = fc.Branch
+	sb.textFilter = fc.Text
 }
 
 // SetWidth sets the rendering width.
@@ -57,8 +61,23 @@ func (sb *StatusBar) TabBar() string {
 		if sb.repoFilter != "" {
 			repoLabel = filepath.Base(sb.repoFilter)
 		}
-		left = fmt.Sprintf(" %s  repo: %s (%d) | running: %d | pending: %d | errors: %d",
-			pageIndicator, repoLabel, sb.repos, sb.running, sb.pending, sb.errored)
+
+		parts := []string{
+			fmt.Sprintf(" %s  repo: %s (%d)", pageIndicator, repoLabel, sb.repos),
+		}
+
+		if sb.branchFilter != "" {
+			parts = append(parts, fmt.Sprintf("branch: %s", sb.branchFilter))
+		}
+		if sb.textFilter != "" {
+			parts = append(parts, fmt.Sprintf("text: %q", sb.textFilter))
+		}
+
+		parts = append(parts, fmt.Sprintf("running: %d", sb.running))
+		parts = append(parts, fmt.Sprintf("pending: %d", sb.pending))
+		parts = append(parts, fmt.Sprintf("errors: %d", sb.errored))
+
+		left = strings.Join(parts, " | ")
 	case PageRepos:
 		left = fmt.Sprintf(" %s", pageIndicator)
 	}
@@ -77,7 +96,7 @@ func (sb *StatusBar) View() string {
 	var hints string
 	switch sb.page {
 	case PageRuns:
-		hints = " [Tab] repo  [/] filter  [Enter] detail  [q] quit "
+		hints = " [f] filter  [Enter] detail  [q] quit "
 	case PageRepos:
 		hints = " [e] toggle  [+] add  [d] remove  [Enter] expand  [q] quit "
 	}

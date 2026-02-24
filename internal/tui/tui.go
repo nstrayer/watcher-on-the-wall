@@ -15,35 +15,32 @@ type IPCMsg ipc.Message
 
 // Model is the top-level bubbletea model.
 type Model struct {
-	client      *ipc.Client
-	tree        *Tree
-	treeView    TreeView
-	detail      DetailOverlay
-	filter      FilterState
-	statusBar   StatusBar
-	bellOn      bool
-	action      *Action
-	width       int
-	height      int
-	repos       []string // sorted unique repo paths
-	repoIndex   int      // -1 = All, 0..len(repos)-1 = specific repo
-	repoFilter  string   // "" = All, otherwise full repo path
-	page        Page
-	repoView    RepoView
-	agentPicker AgentPicker
-	repoData    *RepoData
+	client         *ipc.Client
+	tree           *Tree
+	treeView       TreeView
+	detail         DetailOverlay
+	filterOverlay  FilterOverlay
+	filterCriteria FilterCriteria
+	statusBar      StatusBar
+	bellOn         bool
+	action         *Action
+	width          int
+	height         int
+	page           Page
+	repoView       RepoView
+	agentPicker    AgentPicker
+	repoData       *RepoData
 }
 
 // New creates a new TUI model connected to the daemon.
 func New(client *ipc.Client, bellOn bool) Model {
 	return Model{
-		client:    client,
-		tree:      NewTree(),
-		treeView:  NewTreeView(),
-		filter:    NewFilterState(),
-		bellOn:    bellOn,
-		repoIndex: -1, // "All" by default
-		page:      PageRuns,
+		client:        client,
+		tree:          NewTree(),
+		treeView:      NewTreeView(),
+		filterOverlay: NewFilterOverlay(),
+		bellOn:        bellOn,
+		page:          PageRuns,
 	}
 }
 
@@ -72,7 +69,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 		// Page switching with 1/2 keys -- only when no overlay is active.
-		if !m.filter.Active && !m.detail.visible && !m.agentPicker.visible {
+		if !m.filterOverlay.visible && !m.detail.visible && !m.agentPicker.visible {
 			switch msg.String() {
 			case "1":
 				if m.page != PageRuns {
@@ -93,17 +90,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Route keys by page and active mode.
 		switch m.page {
 		case PageRuns:
-			if m.filter.Active {
-				wasActive := m.filter.Active
-				changed, cmd := m.filter.Update(msg)
+			if m.filterOverlay.visible {
+				criteria, cmd := m.filterOverlay.Update(msg)
 				if cmd != nil {
 					cmds = append(cmds, cmd)
 				}
-				if changed {
-					m.treeView.Rebuild(m.tree, m.filter.Text, m.repoFilter)
-				}
-				if wasActive && !m.filter.Active {
-					m.distributeSize()
+				// Refresh branches when repo selection changes inside overlay.
+				m.filterOverlay.RefreshBranchesFromTree(m.tree)
+				if criteria != nil {
+					m.filterCriteria = *criteria
+					m.applyFilters()
 				}
 				return m, tea.Batch(cmds...)
 			}
@@ -174,11 +170,11 @@ func (m Model) View() string {
 		if m.detail.visible {
 			return tabBar + "\n" + m.detail.View() + "\n" + shortcuts
 		}
+		if m.filterOverlay.visible {
+			return tabBar + "\n" + m.filterOverlay.View() + "\n" + shortcuts
+		}
 		var sections []string
 		sections = append(sections, tabBar)
-		if m.filter.Active {
-			sections = append(sections, m.filter.View())
-		}
 		sections = append(sections, m.treeView.View())
 		sections = append(sections, shortcuts)
 		return strings.Join(sections, "\n")
@@ -188,11 +184,8 @@ func (m Model) View() string {
 func (m *Model) distributeSize() {
 	m.statusBar.SetWidth(m.width)
 
-	// Content height = total - 2 (tab bar + shortcut bar) - 1 if filter active.
+	// Content height = total - 2 (tab bar + shortcut bar).
 	contentHeight := m.height - 2
-	if m.filter.Active {
-		contentHeight--
-	}
 	if contentHeight < 0 {
 		contentHeight = 0
 	}
@@ -201,14 +194,15 @@ func (m *Model) distributeSize() {
 	m.detail.SetSize(m.width, contentHeight)
 	m.repoView.SetSize(m.width, contentHeight)
 	m.agentPicker.SetSize(m.width, contentHeight)
+	m.filterOverlay.SetSize(m.width, contentHeight)
 }
 
 func (m *Model) handleTreeKeys(msg tea.KeyMsg) tea.Cmd {
 	switch msg.String() {
 	case "q":
 		return tea.Quit
-	case "/":
-		m.filter.Activate()
+	case "f":
+		m.filterOverlay.Show(m.tree, m.filterCriteria)
 		m.distributeSize()
 		return nil
 	case "enter":
@@ -225,12 +219,6 @@ func (m *Model) handleTreeKeys(msg tea.KeyMsg) tea.Cmd {
 		if run := m.treeView.CursorRun(); run != nil && run.ProposalID != "" {
 			m.action = &Action{Type: ActionReject, ProposalID: run.ProposalID}
 		}
-		return nil
-	case "tab":
-		m.cycleRepo(1)
-		return nil
-	case "shift+tab":
-		m.cycleRepo(-1)
 		return nil
 	case "up", "k":
 		m.treeView.MoveUp()
@@ -281,6 +269,13 @@ func (m *Model) handleRepoKeys(msg tea.KeyMsg) tea.Cmd {
 		return nil
 	}
 	return nil
+}
+
+// applyFilters pushes the current filterCriteria to the status bar and tree view.
+func (m *Model) applyFilters() {
+	m.statusBar.SetFilters(m.filterCriteria)
+	m.treeView.Rebuild(m.tree, m.filterCriteria.Text, m.filterCriteria.RepoPath, m.filterCriteria.Branch)
+	m.detail.Refresh()
 }
 
 // toggleAgent toggles the enabled/disabled state of the agent at the cursor.
@@ -480,50 +475,44 @@ func (m *Model) handleHistory(h ipc.HistoryResponsePayload) {
 }
 
 func (m *Model) refreshAfterData() {
-	m.repos = m.tree.Repos()
-	// Re-sync repoIndex to repoFilter after repo list changes.
-	if m.repoFilter != "" {
+	// Validate repo filter still exists in tree.
+	if m.filterCriteria.RepoPath != "" {
 		found := false
-		for i, r := range m.repos {
-			if r == m.repoFilter {
-				m.repoIndex = i
+		for _, r := range m.tree.Repos() {
+			if r == m.filterCriteria.RepoPath {
 				found = true
 				break
 			}
 		}
 		if !found {
-			m.repoIndex = -1
-			m.repoFilter = ""
+			m.filterCriteria.RepoPath = ""
 		}
 	}
+
+	// Validate branch filter still exists.
+	if m.filterCriteria.Branch != "" {
+		var branches []string
+		if m.filterCriteria.RepoPath != "" {
+			branches = m.tree.BranchesForRepo(m.filterCriteria.RepoPath)
+		} else {
+			branches = m.tree.Branches()
+		}
+		found := false
+		for _, b := range branches {
+			if b == m.filterCriteria.Branch {
+				found = true
+				break
+			}
+		}
+		if !found {
+			m.filterCriteria.Branch = ""
+		}
+	}
+
 	m.statusBar.Update(m.tree)
-	m.statusBar.SetRepoFilter(m.repoFilter)
-	m.treeView.Rebuild(m.tree, m.filter.Text, m.repoFilter)
+	m.statusBar.SetFilters(m.filterCriteria)
+	m.treeView.Rebuild(m.tree, m.filterCriteria.Text, m.filterCriteria.RepoPath, m.filterCriteria.Branch)
 	m.detail.Refresh()
-}
-
-// cycleRepo advances the repo filter by delta (-1 or +1).
-// Order: All (-1 index) -> repos[0] -> repos[1] -> ... -> All
-func (m *Model) cycleRepo(delta int) {
-	m.repos = m.tree.Repos()
-	if len(m.repos) == 0 {
-		return
-	}
-	// total positions = len(repos) + 1 (for "All")
-	total := len(m.repos) + 1
-	// repoIndex is -1 for All, 0..n-1 for specific repos.
-	// Map to 0-based: All=0, repos[0]=1, etc.
-	pos := m.repoIndex + 1
-	pos = (pos + delta + total) % total
-	m.repoIndex = pos - 1
-
-	if m.repoIndex < 0 {
-		m.repoFilter = ""
-	} else {
-		m.repoFilter = m.repos[m.repoIndex]
-	}
-	m.statusBar.SetRepoFilter(m.repoFilter)
-	m.treeView.Rebuild(m.tree, m.filter.Text, m.repoFilter)
 }
 
 // requestHistory sends a history request to the daemon on connect.
