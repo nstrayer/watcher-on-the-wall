@@ -42,6 +42,10 @@ type FilterOverlay struct {
 	// Snapshot of criteria when overlay was opened, for cancel/restore.
 	snapshot FilterCriteria
 
+	// repoChanged is set when the repo cursor moves, signaling the caller
+	// to refresh the branch list via RefreshBranchesFromTree.
+	repoChanged bool
+
 	width  int
 	height int
 }
@@ -283,37 +287,40 @@ func (fo *FilterOverlay) advanceSection(delta int) {
 }
 
 func (fo *FilterOverlay) handleListKeys(msg tea.KeyMsg, cursor *int, itemCount int) tea.Cmd {
+	old := *cursor
 	switch msg.String() {
 	case "up", "k":
 		if *cursor >= 0 {
 			*cursor--
 		}
-		// When in repo section, changing repo refreshes branch list.
-		if fo.section == SectionRepo {
-			fo.onRepoChanged()
-		}
 	case "down", "j":
 		if *cursor < itemCount-1 {
 			*cursor++
 		}
-		if fo.section == SectionRepo {
-			fo.onRepoChanged()
-		}
+	}
+	// Only trigger branch refresh when the repo cursor actually moved.
+	if fo.section == SectionRepo && *cursor != old {
+		fo.onRepoChanged()
 	}
 	return nil
 }
 
 func (fo *FilterOverlay) onRepoChanged() {
-	// Reset branch cursor when repo changes.
 	fo.branchCursor = -1
-	// We can't refresh branches here without the tree, so branches will be
-	// refreshed when the overlay is applied. For now, keep the existing list.
-	// The caller will need to pass the tree -- but since we don't have it here,
-	// we clear the branch list to indicate "All".
+	fo.repoChanged = true
+}
+
+// RepoChanged returns true if the repo cursor moved since the last call,
+// clearing the flag. The caller should call RefreshBranchesFromTree when true.
+func (fo *FilterOverlay) RepoChanged() bool {
+	if fo.repoChanged {
+		fo.repoChanged = false
+		return true
+	}
+	return false
 }
 
 // RefreshBranchesFromTree updates the branch list based on current repo selection.
-// Call this from the parent model after repo cursor changes if needed.
 func (fo *FilterOverlay) RefreshBranchesFromTree(tree *Tree) {
 	repoPath := ""
 	if fo.repoCursor >= 0 && fo.repoCursor < len(fo.repos) {

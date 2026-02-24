@@ -95,8 +95,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if cmd != nil {
 					cmds = append(cmds, cmd)
 				}
-				// Refresh branches when repo selection changes inside overlay.
-				m.filterOverlay.RefreshBranchesFromTree(m.tree)
+				// Refresh branches only when repo selection actually changed.
+				if m.filterOverlay.RepoChanged() {
+					m.filterOverlay.RefreshBranchesFromTree(m.tree)
+				}
 				if criteria != nil {
 					m.filterCriteria = *criteria
 					m.applyFilters()
